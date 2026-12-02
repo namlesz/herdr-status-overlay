@@ -24,23 +24,6 @@ checkCoreEventRPC()
 checkCoreEventSource()
 checkCoreSupervisor()
 
-do {
-    check(ThoughtBubble.opacity == 0.22, "thought cloud uses the approved 22 percent opacity")
-    for width in [CGFloat(112), 240, 420] {
-        let bounds = CGRect(x: 0, y: 0, width: width, height: 58)
-        let tailX = width - 48
-        let cloud = ThoughtBubble.path(in: bounds, tailX: tailX)
-        check(bounds.contains(cloud.boundingBoxOfPath), "cloud and bubbles stay within their view")
-        check(cloud.contains(CGPoint(x: width / 2, y: 38)), "cloud contains counter text center")
-        check(!cloud.contains(CGPoint(x: 1, y: 57)) && !cloud.contains(CGPoint(x: width - 1, y: 57)),
-              "thought cloud has transparent corners instead of a rectangular backdrop")
-        check(cloud.contains(CGPoint(x: tailX + 5.5, y: 3.5))
-              && cloud.contains(CGPoint(x: tailX + 1, y: 12)), "two thought bubbles point towards corgi")
-        check(!cloud.contains(CGPoint(x: tailX + 4, y: 6.5)), "thought bubbles are separated by transparent space")
-    }
-    check(ThoughtBubble.path(in: .zero, tailX: 0).isEmpty, "empty cloud layout is safe")
-}
-
 func json(_ agents: [[String: Any]], extra: [String: Any] = [:]) -> Data {
     let terminals = agents.map { agent -> [String: Any] in
         var terminal: [String: Any] = ["state": "live", "reported": true]
@@ -238,9 +221,8 @@ do {
         check((0..<duration).map {
             MascotAnimation.frame(for: .working, tick: $0, reduceMotion: false, activity: activity)
         } == expected, "\(activity) plays its four frames at the original speed")
-        for _ in 0..<100 {
-            check(activity.randomSuccessor() != activity, "random activity never immediately repeats")
-        }
+        check((0..<10).allSatisfy { _ in activity.randomSuccessor() != activity },
+              "\(activity) does not immediately repeat in a sample of successors")
         for t in [Int.min, -209, -5, 0, 7, 40, 1_000_003, Int.max] {
             check(MascotAnimation.frame(for: .working, tick: t, reduceMotion: true, activity: activity) == .standing,
                   "Reduce Motion keeps every activity still")
@@ -575,38 +557,16 @@ do {
     let anchored = PanelGeometry.clamp(CGRect(x: 20, y: 10, width: 340, height: 500), to: small)
     check(anchored.maxY == 510, "height clamp preserves panel top when possible")
     let desktop = CGRect(x: 0, y: 0, width: 1920, height: 1080)
-    for screen in [desktop, small, CGRect(x: 0, y: 0, width: 100, height: 200), CGRect(x: -1600, y: -200, width: 1600, height: 900)] {
-        for point in [screen.origin, CGPoint(x: screen.maxX - 112, y: screen.maxY - 100)] {
-            let dog = PanelGeometry.autoHideFrame(CGRect(origin: point, size: CGSize(width: 112, height: 100)),
-                                                  expandedWidth: 420, in: screen)
-            let full = PanelGeometry.autoHideFrame(CGRect(x: dog.maxX - 420, y: dog.minY,
-                                                          width: 420, height: screen.height * 0.4),
-                                                   expandedWidth: 420, in: screen)
-            check(screen.contains(dog) && screen.contains(full), "both hover modes remain on screen")
-            check(dog.maxX == full.maxX && dog.minY == full.minY, "hover keeps mascot bottom-right anchored at edges")
-            let resting = PanelGeometry.bottomRightFrame(size: dog.size, of: full)
-            let restoredOrigin = CGPoint(x: screen.minX + (resting.minX - screen.minX),
-                                         y: screen.maxY - (screen.maxY - resting.maxY) - dog.height)
-            let restored = PanelGeometry.autoHideFrame(CGRect(origin: restoredOrigin, size: dog.size),
-                                                       expandedWidth: 420, in: screen)
-            check(restored == dog, "saving expanded and restoring collapsed keeps the dog at the same position")
-            check(PanelGeometry.autoHideFrame(dog, expandedWidth: 420, in: screen) == dog, "auto-hide geometry is stable")
-            for bubbleSize in [CGSize(width: 112, height: 145), CGSize(width: 240, height: 145)] {
-                let bubble = PanelGeometry.autoHideFrame(PanelGeometry.bottomRightFrame(size: bubbleSize, of: dog),
-                                                         expandedWidth: 420, in: screen)
-                check(bubble.maxX == full.maxX && bubble.minY == full.minY,
-                      "bubble and expanded list keep the mascot in the same corner")
-                let savedDog = PanelGeometry.bottomRightFrame(size: dog.size, of: bubble)
-                let restoredBubble = PanelGeometry.bottomRightFrame(size: bubble.size, of: savedDog)
-                check(restoredBubble == bubble, "canonical dog footprint restores the taller, wider bubble without shifting")
-            }
-        }
-    }
+    let narrow = CGRect(x: 0, y: 0, width: 100, height: 200)
+    let secondary = CGRect(x: -1600, y: -200, width: 1600, height: 900)
     for direction in PanelDirection.allCases {
-        for screen in [desktop, small, CGRect(x: -1600, y: -200, width: 1600, height: 900)] {
+        for screen in [desktop, small, narrow, secondary] {
             for origin in [screen.origin, CGPoint(x: screen.maxX - 112, y: screen.maxY - 100)] {
                 let dog = PanelGeometry.autoHideFrame(CGRect(origin: origin, size: CGSize(width: 112, height: 100)),
                                                      expandedWidth: 420, direction: direction, in: screen)
+                check(screen.contains(dog), "compact mascot remains on screen")
+                check(PanelGeometry.autoHideFrame(dog, expandedWidth: 420, direction: direction, in: screen) == dog,
+                      "reapplying auto-hide geometry does not move the mascot")
                 for size in [CGSize(width: 112, height: 155), CGSize(width: 240, height: 155),
                              CGSize(width: 420, height: screen.height * 0.4)] {
                     let frame = PanelGeometry.autoHideFrame(

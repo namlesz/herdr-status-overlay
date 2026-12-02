@@ -225,19 +225,22 @@ struct OverlayLayoutCheck {
         try renderRows(changed)
         root.layoutSubtreeIfNeeded()
         require(scrollOrigin.y > 0 && scroll.contentView.bounds.origin == scrollOrigin, "data update preserves scroll position")
-        let largeList = (0..<1024).map { agent("large-\($0)", "working", "before") }
-        try renderRows(largeList)
-        root.layoutSubtreeIfNeeded()
-        let largeRows = rows(in: root)
-        var largeUpdate = largeList
-        largeUpdate[512] = agent("large-512", "working", "after")
-        let start = ProcessInfo.processInfo.systemUptime
-        try renderRows(largeUpdate)
-        let elapsed = ProcessInfo.processInfo.systemUptime - start
-        let refreshedRows = rows(in: root)
-        require(largeRows.count == 1024 && refreshedRows.count == 1024 && zip(largeRows, refreshedRows).allSatisfy { $0 === $1 },
-                "large-list refresh preserves all row identities")
-        print("Large-list 1024-row refresh: \(String(format: "%.3f", elapsed))s (informational)")
+        if ProcessInfo.processInfo.environment["OVERLAY_CHECK_LARGE_LIST"] == "1" {
+            let largeList = (0..<1024).map { agent("large-\($0)", "working", "before") }
+            let setupStart = ProcessInfo.processInfo.systemUptime
+            try renderRows(largeList)
+            root.layoutSubtreeIfNeeded()
+            let largeRows = rows(in: root)
+            var largeUpdate = largeList
+            largeUpdate[512] = agent("large-512", "working", "after")
+            let start = ProcessInfo.processInfo.systemUptime
+            try renderRows(largeUpdate)
+            let elapsed = ProcessInfo.processInfo.systemUptime - start
+            let refreshedRows = rows(in: root)
+            require(largeRows.count == 1024 && refreshedRows.count == 1024 && zip(largeRows, refreshedRows).allSatisfy { $0 === $1 },
+                    "large-list refresh preserves all row identities")
+            print("Large-list 1024 rows: setup \(String(format: "%.3f", start - setupStart))s; refresh \(String(format: "%.3f", elapsed))s (informational)")
+        }
         for direction in PanelDirection.allCases {
             controller.setDirection(direction)
             for style in [NSScroller.Style.legacy, .overlay] {
@@ -266,9 +269,13 @@ struct OverlayLayoutCheck {
                         let frame = root.convert(counters.bounds, from: counters)
                         require(root.bounds.insetBy(dx: -0.5, dy: -0.5).contains(frame),
                                 "badge must fit panel after expansion, collapse and edge dragging")
-                        require(counters.superview === root && counters.bounds.height == 32.5
-                                && counters.layer?.cornerRadius == 16.25,
-                                "badge is a compact capsule beside the dog, not a scrolling card")
+                        require(counters.superview === root, "badge is attached to the panel, not the scrolling card")
+                        // AppKit aligns layout to physical pixels; 32.5 pt is between pixels at 1×.
+                        let halfPixel = 0.5 / panel.backingScaleFactor
+                        require(abs(counters.bounds.height - 32.5) <= halfPixel,
+                                "badge height is 32.5 pt to the nearest pixel (got \(counters.bounds.height), scale \(panel.backingScaleFactor))")
+                        require(counters.layer?.cornerRadius == 16.25,
+                                "badge corner radius is 16.25 pt (got \(counters.layer?.cornerRadius ?? -1))")
                         require(!panel.isVisible, "layout test must never display the overlay")
                     }
                 }

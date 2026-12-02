@@ -60,6 +60,12 @@ sh scripts/check-overlay-layout.sh
 
 The headless checks use a fake Unix JSON-RPC server and fake child processes; they do not query or control a real Herdr core or show the GUI. The layout script exercises AppKit with a hidden window.
 
+During development, run the check for the area you changed. The default AppKit check covers scrolling and row identity on smaller lists. For changes to large-list rendering, add the slower 1024-row check:
+
+```sh
+OVERLAY_CHECK_LARGE_LIST=1 sh scripts/check-overlay-layout.sh
+```
+
 - `Sources/OverlayCore`: safe local socket discovery, read-only RPC adapter, parser, snapshots, completion rules, process runner.
 - `Sources/OverlayApp`: AppKit panel and helper/supervisor entry point.
 - `Sources/OverlaySelfCheck`: headless checks.

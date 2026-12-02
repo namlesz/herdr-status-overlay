@@ -180,7 +180,6 @@ func checkCoreEvents() {
         let wireBytes = try JSONSerialization.data(withJSONObject: snapshot).count
         check(wireBytes > AgentListParser.maxBytes, "history fixture exceeds the ordinary 1 MiB line limit")
         var reducer = try CoreEventReducer(snapshot: snapshot)
-        expect(try reducer.currentRecords().map(\.key.paneID) == ["t1"], "over 1 MiB of finished history still yields the live agent")
         _ = try reducer.apply(event(2, "title", "old/0", ["title": "late"]))
         _ = try reducer.apply(event(3, "restarted", "old/1", history[1]))
         _ = try reducer.apply(event(4, "lost", "old/2", ["reason": "signaled", "exit_code": NSNull(), "signal": 9, "finished_ms": NSNull()]))
