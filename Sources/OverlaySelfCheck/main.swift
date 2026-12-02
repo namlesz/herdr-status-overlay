@@ -89,7 +89,7 @@ do {
 
 do {
     var tracker = CompletionTracker()
-    let key = AgentKey(paneID: "w1:p1", terminalID: "t-1")
+    let key = AgentKey(paneID: "w1:p1")
     tracker.apply(parse([agent("w1:p1", "working", seq: 1)]), now: 0)
     tracker.apply(parse([agent("w1:p1", "done", seq: 900)]), now: 10)
     check(tracker.display(parse([agent("w1:p1", "done")])[0]) == .done && tracker.completionEventAt(key) == 10, "continuous transition to explicit done is celebrated")
@@ -105,7 +105,7 @@ do {
     tracker.apply(parse([agent("w1:p1", "done")]), now: 23)
     check(tracker.display(parse([agent("w1:p1", "done")])[0]) == .done, "explicit done without a seen label remains pending")
 
-    var moodStore = Store(sources: [.local(executable: "/fake")])
+    var moodStore = Store(sources: [.local])
     func moodSnapshot(_ agents: [[String: Any]], at time: Double) -> [SectionView] {
         moodStore.succeed("local", generation: moodStore.begin("local"),
                           agents: parse(agents), now: seconds(time))
@@ -281,7 +281,7 @@ do {
 
     // Every selectable frame ships as a transparent PNG with a clear perimeter.
     let resources = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        .appendingPathComponent("../OverlayApp/Resources/Corgi").standardizedFileURL
+        .appendingPathComponent("../OverlayApp/Resources/Dog").standardizedFileURL
     for frame in MascotFrame.allCases {
         let url = resources.appendingPathComponent(frame.resourceName + ".png")
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
@@ -321,19 +321,19 @@ do {
         let decoded = try! JSONDecoder().decode(PanelState.self, from: Data(invalid.utf8))
         check(decoded.dogScalePercent == 100, "invalid saved dog scale falls back to 100 percent")
     }
-    check(PanelState.parseDogScalePercent(" 150 ") == 150, "dog scale accepts a trimmed whole-number percentage")
+    check(PanelState.parsePercent(" 150 ", in: PanelState.dogScalePercentRange) == 150, "dog scale accepts a trimmed whole-number percentage")
     for invalid in ["", "abc", "100.5", "24", "301"] {
-        check(PanelState.parseDogScalePercent(invalid) == nil, "dog scale rejects invalid input \(invalid)")
+        check(PanelState.parsePercent(invalid, in: PanelState.dogScalePercentRange) == nil, "dog scale rejects invalid input \(invalid)")
     }
     check(state.badgeOpacityPercent == 64, "legacy panel state defaults badge opacity to 64 percent")
     for (input, expected) in [("0", 0), (" 37\n", 37), ("100", 100)] {
-        check(PanelState.parseBadgeOpacityPercent(input) == expected, "badge opacity parses \(expected) percent")
+        check(PanelState.parsePercent(input, in: PanelState.badgeOpacityPercentRange) == expected, "badge opacity parses \(expected) percent")
         state.badgeOpacityPercent = expected
         let decoded = try! JSONDecoder().decode(PanelState.self, from: JSONEncoder().encode(state))
         check(decoded.badgeOpacityPercent == expected, "badge opacity \(expected) percent round-trips")
     }
     for invalid in ["", "abc", "50%", "10.5", "-1", "101"] {
-        check(PanelState.parseBadgeOpacityPercent(invalid) == nil, "badge opacity rejects invalid input \(invalid)")
+        check(PanelState.parsePercent(invalid, in: PanelState.badgeOpacityPercentRange) == nil, "badge opacity rejects invalid input \(invalid)")
     }
     for invalid in ["-1", "101", #""37""#, "37.5", "null", "true"] {
         let data = Data(#"{"visible":false,"badgeOpacityPercent":\#(invalid)}"#.utf8)
@@ -376,7 +376,7 @@ do {
     check(!hover.update(inside: false, now: 10), "remaining outside does not rebuild")
     check(hover.update(inside: true, now: 11), "collapsed panel can expand again")
 
-    var store = Store(sources: [.local(executable: "/fake"), SourceConfig(id: "machine:box", label: "box", command: ["/fake"], interval: 5, staleAfter: seconds(20))])
+    var store = Store(sources: [.local, SourceConfig(id: "machine:box", label: "box", staleAfter: seconds(20))])
     check(SectionView.activeCounts(in: []) == nil, "empty compact snapshot has no data")
     check(SectionView.activeCounts(in: store.view(now: 0)) == nil, "waiting compact snapshot is not zero agents")
     store.succeed("local", generation: 0,
@@ -405,8 +405,8 @@ do {
 // MARK: Store, freshness, wake
 
 do {
-    let local = SourceConfig.local(executable: "/fake/herdr")
-    let remote = SourceConfig(id: "machine:box", label: "box", command: ["/fake/herdr"], interval: 5, staleAfter: seconds(20))
+    let local = SourceConfig.local
+    let remote = SourceConfig(id: "machine:box", label: "box", staleAfter: seconds(20))
     var store = Store(sources: [local, remote])
     func displayed(_ now: UInt64) -> [String] {
         store.view(now: now).map(\.id)
@@ -496,7 +496,7 @@ do {
 // MARK: Finished retention and detailed rows
 
 do {
-    var store = Store(sources: [SourceConfig.local(executable: "/fake")])
+    var store = Store(sources: [SourceConfig.local])
     func snapshot(_ status: String, _ time: Double, seq: Int = 1) -> SectionView {
         store.succeed("local", generation: store.begin("local"),
                       agents: parse([agent("w1:p1", status, seq: seq)]), now: seconds(time))
@@ -592,7 +592,7 @@ do {
 
 do {
     let mailbox = LatestSections()
-    let initial = Store(sources: [SourceConfig.local(executable: "/fake")]).view(now: 0)
+    let initial = Store(sources: [SourceConfig.local]).view(now: 0)
     check(mailbox.replace(initial), "first UI update schedules a delivery")
     var extraDeliveries = 0
     for _ in 0..<1_000 { if mailbox.replace([]) { extraDeliveries += 1 } }
@@ -626,12 +626,26 @@ do {
     catch { rejectedMigration = true }
     check(rejectedMigration && (try? Data(contentsOf: legacy)) == original,
           "failed migration never falls back to writable legacy settings")
+
+    let fd = try OverlayStateDirectory.acquireInstanceLock(in: resolved)
+    check(fd != nil, "first overlay acquires the instance lock")
+    defer { if let fd { close(fd) } }
+    let duplicate = try OverlayStateDirectory.acquireInstanceLock(in: resolved)
+    check(duplicate == nil, "another overlay owning the lock is not a startup error")
+    if let duplicate { close(duplicate) }
+
+    let invalidLock = home.appendingPathComponent("invalid-lock")
+    try FileManager.default.createDirectory(at: invalidLock.appendingPathComponent("overlay.lock"), withIntermediateDirectories: true)
+    do {
+        if let unexpected = try OverlayStateDirectory.acquireInstanceLock(in: invalidLock) { close(unexpected) }
+        check(false, "invalid lock must not look like a second overlay")
+    } catch { check(true, "invalid lock is a startup error") }
 }
 
 // MARK: Config
 
 do {
-    let source = SourceConfig.local(executable: "/x/herdr")
+    let source = SourceConfig.local
     check(Array(source.focusArguments(paneID: "machine/t7")?.suffix(4) ?? []) == ["do", "agent.focus", "--terminal", "machine/t7"],
           "focus passes the stable aggregated terminal address without a shell")
     check(source.focusArguments(paneID: "--help") == nil, "option-like address rejected")
@@ -717,88 +731,22 @@ do {
     check(runner.run(["/bin/sh", "-c", "printf x"]) == .cancelled, "cancelled runner starts nothing")
 }
 
-// MARK: Model result mapping and UI notifications
+// MARK: Stream delivery
 
 do {
-    let failures: [(RunOutcome, ReadFailure)] = [
-        (.exited(2, stdout: Data(), stderrBytes: 0), .exit(2)),
-        (.exited(0, stdout: Data("garbage".utf8), stderrBytes: 0), .malformed),
-        (.exited(0, stdout: Data(count: AgentListParser.maxBytes + 1), stderrBytes: 0), .oversized),
-        (.spawnFailed(ENOENT), .spawn(ENOENT)),
-        (.signaled(SIGTERM), .signal(SIGTERM)),
-        (.timedOut, .timeout), (.cancelled, .timeout), (.oversized, .oversized),
-    ]
-    for (outcome, expected) in failures {
-        let model = OverlayModel(sources: [.local(executable: "/fake")], clock: { 0 })
-        check(!model.finish("local", generation: model.begin("local"), outcome: outcome),
-              "failed read triggers backoff: \(expected)")
-        check(model.snapshot()[0].problem == .failed(expected), "read failure reaches the UI: \(expected)")
-    }
-
-    let model = OverlayModel(sources: [.local(executable: "/fake")], clock: { 0 })
+    let model = OverlayModel(sources: [.local], clock: { 0 })
     var notifications = 0
     model.onChange = { _ in notifications += 1 }
-    let success = RunOutcome.exited(0, stdout: json([agent("p1", "idle")]), stderrBytes: 0)
-    check(model.finish("local", generation: model.begin("local"), outcome: success), "valid read succeeds")
-    check(model.finish("local", generation: model.begin("local"), outcome: success), "unchanged read still succeeds")
+    let generation = model.begin("local")
+    let agents = parse([agent("p1", "idle")])
+    model.streamUpdate("local", generation: generation, agents: agents, baseline: true)
+    model.streamUpdate("local", generation: generation, agents: agents)
+    model.streamHeartbeat("local", generation: generation)
     model.tick()
     let snapshot = model.snapshot() // Synchronizes with the queued tick before reading the callback count.
-    check(snapshot[0].problem == nil && notifications == 1, "unchanged heartbeat and tick do not notify the UI")
-    model.finish("local", generation: model.begin("local"), outcome: .timedOut)
-    check(notifications == 2, "a changed view notifies the UI again")
-}
-
-// MARK: Poller
-
-do {
-    check(SourcePoller.delay(afterFailures: 0, interval: 2, backoff: SourcePoller.backoff) == 2, "interval after success")
-    check((1...4).map { SourcePoller.delay(afterFailures: $0, interval: 2, backoff: SourcePoller.backoff) }
-          == [5, 10, 30, 30], "backoff 5/10/30")
-
-    let fast = SourceConfig(id: "local", label: "L", command: ["x"], interval: 0.01, staleAfter: seconds(6))
-    let other = SourceConfig(id: "machine:m", label: "M", command: ["y"], interval: 0.01, staleAfter: seconds(6))
-    let model = OverlayModel(sources: [fast, other])
-    let lock = NSLock()
-    var active: [String: Int] = [:], peak: [String: Int] = [:], calls: [String: Int] = [:]
-    func reader(_ id: String, fails: Bool) -> ([String]) -> RunOutcome {
-        { _ in
-            lock.lock(); active[id, default: 0] += 1; peak[id] = max(peak[id] ?? 0, active[id]!)
-            calls[id, default: 0] += 1; lock.unlock()
-            usleep(30_000)
-            lock.lock(); active[id]! -= 1; lock.unlock()
-            return fails ? .timedOut : .exited(0, stdout: json([agent("w1:p1", "idle", seq: 1)]), stderrBytes: 0)
-        }
-    }
-    let pollers = [SourcePoller(source: fast, model: model, read: reader("local", fails: false)),
-                   SourcePoller(source: other, model: model, read: reader("machine:m", fails: true),
-                                backoff: [0.01])]
-    pollers.forEach { $0.start() }
-    usleep(500_000)
-    pollers.forEach { $0.stop() }
-    usleep(100_000)
-    lock.lock()
-    check(peak["local"] == 1 && peak["machine:m"] == 1, "never more than one read per source")
-    check((calls["local"] ?? 0) >= 5 && (calls["machine:m"] ?? 0) >= 5, "both sources kept polling")
-    let settled = calls
-    lock.unlock()
-    usleep(100_000)
-    lock.lock()
-    check(calls == settled, "stop ends polling")
-    lock.unlock()
-    let longWait = SourceConfig(id: "local", label: "L", command: ["x"], interval: 60, staleAfter: seconds(6))
-    let refreshed = DispatchSemaphore(value: 0)
-    let resumePoller = SourcePoller(source: longWait, model: OverlayModel(sources: [longWait]), read: { _ in
-        refreshed.signal()
-        return .exited(0, stdout: json([]), stderrBytes: 0)
-    })
-    resumePoller.start()
-    check(refreshed.wait(timeout: .now() + 2) == .success, "initial poll starts")
-    resumePoller.refresh()
-    check(refreshed.wait(timeout: .now() + 2) == .success, "wake refresh skips the old interval")
-    resumePoller.stop()
-    check(resumePoller.drain(timeout: 2), "refreshed poller drains on stop")
-    let sections = model.snapshot()
-    check(sections[0].problem == nil && sections[1].problem == SectionView.Problem.failed(.timeout), "failing source isolated")
+    check(snapshot[0].problem == nil && notifications == 1, "unchanged stream, heartbeat and tick do not notify the UI")
+    model.streamFailure("local", generation: generation, failure: .timeout)
+    check(model.snapshot()[0].problem == .failed(.timeout) && notifications == 2, "a stream failure reaches the UI")
 }
 
 print("\(checks - failures)/\(checks) checks passed")

@@ -130,7 +130,7 @@ private final class EventSourceFixture {
 
 func checkCoreEventSource() {
     guard let fixture = EventSourceFixture() else { check(false, "creates event source fixture"); return }
-    let model = OverlayModel(sources: [.local(executable: "/fake")], clock: fixture.now)
+    let model = OverlayModel(sources: [.local], clock: fixture.now)
     let source = CoreEventSource(environment: ["HERDR_OVERLAY_SOCKET_PATH": fixture.path], expectedPID: getpid(), model: model, clock: fixture.now)
     func waitFor(_ name: String, _ condition: () -> Bool) {
         let deadline = Date().addingTimeInterval(3)

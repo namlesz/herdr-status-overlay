@@ -19,7 +19,7 @@ private final class HoverTrackingView: NSView {
     override func mouseExited(with event: NSEvent) { onHoverChange?() }
 }
 /// Illustrated dog frames, decoded once from the bundled PNGs.
-private enum CorgiArt {
+private enum DogArt {
     static let frames = Dictionary(uniqueKeysWithValues: MascotFrame.allCases.compactMap { frame in
         load(frame.resourceName).map { (frame, $0) }
     })
@@ -29,7 +29,7 @@ private enum CorgiArt {
 
     private static func load(_ name: String) -> NSImage? {
         let options = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
-        guard let url = Bundle.module.url(forResource: name, withExtension: "png", subdirectory: "Corgi"),
+        guard let url = Bundle.module.url(forResource: name, withExtension: "png", subdirectory: "Dog"),
               let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, options) else {
             NSLog("Herdr Status Overlay: missing dog frame %@", name)
@@ -51,7 +51,7 @@ enum AutoHideStairs: CaseIterable {
     func frameIndex(at progress: CGFloat) -> Int { min(3, Int(progress * 4)) }
 }
 
-private final class CorgiView: NSView {
+private final class DogView: NSView {
     static let side: CGFloat = 96
     private var art: MascotFrame = .sleeping
     private var lift: CGFloat = 0
@@ -80,7 +80,7 @@ private final class CorgiView: NSView {
             return
         }
         // Inset so the highest hop (5 pt) still fits inside the view.
-        CorgiArt.frames[art]?.draw(in: NSRect(x: 3, y: 1 + lift, width: Self.side - 6, height: Self.side - 6))
+        DogArt.frames[art]?.draw(in: NSRect(x: 3, y: 1 + lift, width: Self.side - 6, height: Self.side - 6))
         for phase in sleepPhases {
             let p = CGFloat(phase)
             let text = p < 0.6 ? "z" : "Z"
@@ -100,10 +100,10 @@ private final class CorgiView: NSView {
         let blend = min(1, climb * 8)
         let sceneOpacity = blend * min(1, (1 - climb) * 8)
         let rect = NSRect(x: 0, y: 0, width: Self.side, height: Self.side)
-        CorgiArt.frames[art]?.draw(in: rect.insetBy(dx: 3, dy: 3), from: .zero,
+        DogArt.frames[art]?.draw(in: rect.insetBy(dx: 3, dy: 3), from: .zero,
                                   operation: .sourceOver, fraction: 1 - blend)
         let frame = stairs.frameNames[stairs.frameIndex(at: stairsProgress)]
-        CorgiArt.stairs[frame]?.draw(in: rect, from: .zero, operation: .sourceOver, fraction: sceneOpacity)
+        DogArt.stairs[frame]?.draw(in: rect, from: .zero, operation: .sourceOver, fraction: sceneOpacity)
     }
 }
 
@@ -256,7 +256,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     private static let width: CGFloat = 420
     private static let margin: CGFloat = 16
     /// Band under the scrolling cards sized for the mascot scene.
-    private var mascotSide: CGFloat = CorgiView.side
+    private var mascotSide: CGFloat = DogView.side
     private var mascotFooter: CGFloat { mascotSide + 4 }
 
     private let panel: NSPanel
@@ -267,7 +267,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     private var rendered: [SectionView]?
     private var sectionCards: [String: NSStackView] = [:]
     private var rowViews: [String: [AgentKey: ClickableRow]] = [:]
-    private let corgi = CorgiView(frame: NSRect(x: 0, y: 0, width: CorgiView.side, height: CorgiView.side))
+    private let dog = DogView(frame: NSRect(x: 0, y: 0, width: DogView.side, height: DogView.side))
     private var compactBadge: NSStackView?
     private weak var compactBadgeSpinner: CAShapeLayer?
     private var animationTimer: Timer?
@@ -287,8 +287,8 @@ final class PanelController: NSObject, NSWindowDelegate {
     private var mascotCornerConstraints: [NSLayoutConstraint] = []
     private var scrollBottom: NSLayoutConstraint!
     private var scrollTop: NSLayoutConstraint!
-    private var corgiWidthConstraint: NSLayoutConstraint!
-    private var corgiHeightConstraint: NSLayoutConstraint!
+    private var dogWidthConstraint: NSLayoutConstraint!
+    private var dogHeightConstraint: NSLayoutConstraint!
 
     private var adjustingFrame = false
     private var contentWidth: CGFloat = PanelController.width
@@ -430,7 +430,7 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     /// Compact content depends on counters and availability, not agent titles or row order.
     func render(_ sections: [SectionView]) {
-        guard sections != rendered || zip(sections.flatMap(\.rows), (rendered ?? []).flatMap(\.rows)).contains(where: { $0.key.terminalID != $1.key.terminalID }) else { return }
+        guard sections != rendered else { return }
         let sameSummary = compact && rendered.map { previous in
             previous.isEmpty == sections.isEmpty
                 && SectionView.activeCounts(in: previous) == SectionView.activeCounts(in: sections)
@@ -439,7 +439,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         } == true
         let previous = rendered
         rendered = sections
-        if sameSummary { updateCorgiMood() }
+        if sameSummary { updateDogMood() }
         else if !compact, let previous {
             updateSections(sections, previous: previous)
         } else { rebuildContent() }
@@ -449,7 +449,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     @objc private func accessibilityDisplayChanged() {
         updateCompactBadgeBackground()
         updateCompactBadgeSpinner()
-        updateCorgiMood()
+        updateDogMood()
         updateVisibility()
     }
 
@@ -470,10 +470,10 @@ final class PanelController: NSObject, NSWindowDelegate {
         if compact {
             addCompactSummary(sections)
         } else {
-            addCorgiCorner()
+            addDogCorner()
             for section in sections { addSection(section) }
         }
-        updateCorgiMood()
+        updateDogMood()
         resize()
         updateVisibility()
     }
@@ -498,13 +498,13 @@ final class PanelController: NSObject, NSWindowDelegate {
                 self?.updateVisibility(idleTimerElapsed: true)
             }
         }
-        if corgi.stairs == .leaving && canAnimate && idleHidden { return }
+        if dog.stairs == .leaving && canAnimate && idleHidden { return }
         if canAnimate && idleHidden && idleTimerElapsed && panel.isVisible {
             startStairs(.leaving)
             return
         }
         let visible = state.visible && !sections.isEmpty && !idleHidden
-        if !canAnimate || !visible || corgi.stairs == .leaving { stopStairs() }
+        if !canAnimate || !visible || dog.stairs == .leaving { stopStairs() }
         if visible == panel.isVisible { return }
         if visible {
             if canAnimate && wasIdleHidden { startStairs(.returning) }
@@ -514,12 +514,12 @@ final class PanelController: NSObject, NSWindowDelegate {
         }
         updateHoverMonitoring()
         if !visible { hover = AutoHideHover(); rebuildContent() }
-        updateCorgiMood()
+        updateDogMood()
     }
 
     private func startStairs(_ stairs: AutoHideStairs) {
         stopStairs()
-        corgi.stairs = stairs
+        dog.stairs = stairs
         let start = ProcessInfo.processInfo.systemUptime
         let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
             guard let self else { return }
@@ -528,7 +528,7 @@ final class PanelController: NSObject, NSWindowDelegate {
                 self.stopStairs()
                 self.updateVisibility()
             } else {
-                self.corgi.stairsProgress = CGFloat(progress)
+                self.dog.stairsProgress = CGFloat(progress)
             }
         }
         stairsTimer = timer
@@ -539,18 +539,18 @@ final class PanelController: NSObject, NSWindowDelegate {
         guard stairsTimer != nil else { return }
         stairsTimer?.invalidate()
         stairsTimer = nil
-        corgi.stairs = nil
-        corgi.stairsProgress = 0
+        dog.stairs = nil
+        dog.stairsProgress = 0
     }
 
     // MARK: Panel setup
 
     private func configurePanel() {
-        corgi.setAccessibilityLabel("Dog status mascot")
-        corgi.translatesAutoresizingMaskIntoConstraints = false
-        corgiWidthConstraint = corgi.widthAnchor.constraint(equalToConstant: mascotSide)
-        corgiHeightConstraint = corgi.heightAnchor.constraint(equalToConstant: mascotSide)
-        NSLayoutConstraint.activate([corgiWidthConstraint, corgiHeightConstraint])
+        dog.setAccessibilityLabel("Dog status mascot")
+        dog.translatesAutoresizingMaskIntoConstraints = false
+        dogWidthConstraint = dog.widthAnchor.constraint(equalToConstant: mascotSide)
+        dogHeightConstraint = dog.heightAnchor.constraint(equalToConstant: mascotSide)
+        NSLayoutConstraint.activate([dogWidthConstraint, dogHeightConstraint])
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .canJoinAllApplications]
         panel.hidesOnDeactivate = false
@@ -633,36 +633,36 @@ final class PanelController: NSObject, NSWindowDelegate {
     }
 
     /// Keeps the mascot outside the scrolling cards, opposite the list's direction.
-    private func addCorgiCorner() {
+    private func addDogCorner() {
         guard let background = panel.contentView else { return }
         NSLayoutConstraint.deactivate(mascotCornerConstraints)
-        corgi.removeFromSuperview()
-        background.addSubview(corgi)
+        dog.removeFromSuperview()
+        background.addSubview(dog)
         scrollTop.constant = state.direction.extendsUp ? 0 : mascotFooter
         scrollBottom.constant = state.direction.extendsUp ? -mascotFooter : 0
         mascotCornerConstraints = [
             state.direction.extendsLeft
-                ? corgi.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -8)
-                : corgi.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 8),
+                ? dog.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -8)
+                : dog.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 8),
             state.direction.extendsUp
-                ? corgi.bottomAnchor.constraint(equalTo: background.bottomAnchor, constant: -2)
-                : corgi.topAnchor.constraint(equalTo: background.topAnchor, constant: 2)
+                ? dog.bottomAnchor.constraint(equalTo: background.bottomAnchor, constant: -2)
+                : dog.topAnchor.constraint(equalTo: background.topAnchor, constant: 2)
         ]
         NSLayoutConstraint.activate(mascotCornerConstraints)
     }
 
     @objc private func activeSpaceChanged() {
         updateHover()
-        updateCorgiMood()
+        updateDogMood()
         guard panel.isVisible, flipStartedAt == nil, let mood,
               MascotAnimation.flipFrame(for: mood, elapsed: 0,
                   reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) != nil else { return }
         flipStartedAt = ProcessInfo.processInfo.systemUptime
-        updateCorgiMood()
+        updateDogMood()
     }
 
     /// Select mood on data changes or celebration expiry, never on every animation frame.
-    @objc private func updateCorgiMood() {
+    @objc private func updateDogMood() {
         let now = MonotonicClock.now()
         let sections = rendered ?? []
         let mood = MascotMood.select(in: sections, now: now)
@@ -670,7 +670,7 @@ final class PanelController: NSObject, NSWindowDelegate {
             self.mood = mood
             tick = 0
             if mood == .working { workActivity = MascotActivity.allCases.randomElement()! }
-            corgi.setAccessibilityLabel("Dog: \(mood)")
+            dog.setAccessibilityLabel("Dog: \(mood)")
         }
         if mood == .blocked || mood == .unavailable {
             pairAnimation.interrupt()
@@ -678,7 +678,7 @@ final class PanelController: NSObject, NSWindowDelegate {
             pairAnimation.setActive(MascotMood.workingCount(in: sections) >= 2,
                                     reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
         }
-        showCorgiFrame()
+        showDogFrame()
         celebrationTimer?.invalidate()
         celebrationTimer = nil
         if panel.isVisible, mood == .celebrating,
@@ -686,7 +686,7 @@ final class PanelController: NSObject, NSWindowDelegate {
             .compactMap(\.completionEventAt).filter({ $0 <= now }).max() {
             let remaining = Double(seconds(3) - (now - event)) / 1_000_000_000
             celebrationTimer = Timer.scheduledTimer(withTimeInterval: remaining, repeats: false) { [weak self] _ in
-                self?.updateCorgiMood()
+                self?.updateDogMood()
             }
         }
         let animate = MascotAnimation.isAnimated(for: mood,
@@ -716,9 +716,9 @@ final class PanelController: NSObject, NSWindowDelegate {
                         self.tick = 0
                     }
                 }
-                self.showCorgiFrame()
-                if wasPairTicking && !self.pairAnimation.needsTicks { self.updateCorgiMood() }
-                if wasFlipping && self.flipStartedAt == nil { self.updateCorgiMood() }
+                self.showDogFrame()
+                if wasPairTicking && !self.pairAnimation.needsTicks { self.updateDogMood() }
+                if wasFlipping && self.flipStartedAt == nil { self.updateDogMood() }
             }
         } else {
             animationTimer?.invalidate()
@@ -726,22 +726,22 @@ final class PanelController: NSObject, NSWindowDelegate {
         }
     }
 
-    private func showCorgiFrame() {
+    private func showDogFrame() {
         guard let mood else { return }
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if let startedAt = flipStartedAt, panel.isVisible,
            let frame = MascotAnimation.flipFrame(for: mood,
                elapsed: ProcessInfo.processInfo.systemUptime - startedAt, reduceMotion: reduceMotion) {
-            corgi.show(frame, lift: 0, sleepPhases: [])
+            dog.show(frame, lift: 0, sleepPhases: [])
             return
         }
         flipStartedAt = nil
         if let frame = pairAnimation.frame(reduceMotion: reduceMotion),
            (mood == .pairWorking || pairAnimation.isExiting) {
-            corgi.show(frame, lift: 0, sleepPhases: [])
+            dog.show(frame, lift: 0, sleepPhases: [])
             return
         }
-        corgi.show(MascotAnimation.frame(for: mood, tick: tick, reduceMotion: reduceMotion, activity: workActivity),
+        dog.show(MascotAnimation.frame(for: mood, tick: tick, reduceMotion: reduceMotion, activity: workActivity),
                    lift: CGFloat(MascotAnimation.lift(for: mood, tick: tick, reduceMotion: reduceMotion)),
                    sleepPhases: mood == .sleeping ? MascotAnimation.sleepPhases(tick: tick, reduceMotion: reduceMotion) : [])
     }
@@ -769,7 +769,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     private func addCompactSummary(_ sections: [SectionView]) {
         let counts = SectionView.activeCounts(in: sections)
         let background = SectionView.backgroundActivity(in: sections)
-        addCorgiCorner()
+        addDogCorner()
         let unavailable = sections.filter(\.stale).map(\.label)
         if state.autoHide {
             contentWidth = mascotSide + 16
@@ -821,7 +821,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         badge.setAccessibilityRole(.staticText)
         badge.setAccessibilityLabel(badge.toolTip)
         badge.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(badge, positioned: .above, relativeTo: corgi)
+        root.addSubview(badge, positioned: .above, relativeTo: dog)
         compactBadge = badge
         updateCompactBadgeBackground()
 
@@ -830,11 +830,11 @@ final class PanelController: NSObject, NSWindowDelegate {
             badge.widthAnchor.constraint(equalToConstant: width),
             badge.heightAnchor.constraint(equalToConstant: height),
             state.direction.extendsLeft
-                ? badge.trailingAnchor.constraint(equalTo: corgi.leadingAnchor, constant: -gap)
-                : badge.leadingAnchor.constraint(equalTo: corgi.trailingAnchor, constant: gap),
+                ? badge.trailingAnchor.constraint(equalTo: dog.leadingAnchor, constant: -gap)
+                : badge.leadingAnchor.constraint(equalTo: dog.trailingAnchor, constant: gap),
             state.direction.extendsUp
-                ? badge.topAnchor.constraint(equalTo: corgi.topAnchor)
-                : badge.bottomAnchor.constraint(equalTo: corgi.bottomAnchor)
+                ? badge.topAnchor.constraint(equalTo: dog.topAnchor)
+                : badge.bottomAnchor.constraint(equalTo: dog.bottomAnchor)
         ])
         contentWidth += width + gap
     }
@@ -868,7 +868,7 @@ final class PanelController: NSObject, NSWindowDelegate {
             stack.removeArrangedSubview(card)
             stack.insertArrangedSubview(card, at: index)
         }
-        updateCorgiMood()
+        updateDogMood()
         if layoutChanged { resize() }
         scroll.contentView.scroll(to: origin)
         scroll.reflectScrolledClipView(scroll.contentView)
@@ -1153,12 +1153,9 @@ final class PanelController: NSObject, NSWindowDelegate {
         case .afterWake: return "After wake — waiting for a fresh read."
         case .failed(let failure):
             switch failure {
-            case .exit(let code): return "Read failed (exit \(code)). Check the alias or herdr machine status."
-            case .signal(let signal): return "Read killed by signal \(signal)."
-            case .timeout: return "Read timed out after 10 s."
-            case .oversized: return "Response exceeded 1 MiB."
+            case .timeout: return "Herdr did not respond in time."
+            case .oversized: return "Herdr response exceeded the size limit."
             case .malformed: return "Malformed API response."
-            case .spawn(let code): return "Cannot start herdr (errno \(code))."
             }
         }
     }
@@ -1193,13 +1190,13 @@ final class PanelController: NSObject, NSWindowDelegate {
     }
 
     private func updateMascotSize(for visible: NSRect) -> Bool {
-        let side = PanelGeometry.mascotSide(baseSide: CorgiView.side,
+        let side = PanelGeometry.mascotSide(baseSide: DogView.side,
                                             scalePercent: state.dogScalePercent, in: visible)
         guard abs(side - mascotSide) > 0.5 else { return false }
         mascotSide = side
-        corgiWidthConstraint.constant = side
-        corgiHeightConstraint.constant = side
-        corgi.setNeedsDisplay(corgi.bounds)
+        dogWidthConstraint.constant = side
+        dogHeightConstraint.constant = side
+        dog.setNeedsDisplay(dog.bounds)
         return true
     }
 

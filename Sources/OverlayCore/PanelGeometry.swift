@@ -18,10 +18,6 @@ public enum PanelGeometry {
                width: size.width, height: size.height)
     }
 
-    public static func bottomRightFrame(size: CGSize, of frame: CGRect) -> CGRect {
-        anchoredFrame(size: size, of: frame, direction: .topLeft)
-    }
-
     public static func clamp(_ frame: CGRect, to visible: CGRect) -> CGRect {
         let width = min(frame.width, visible.width)
         let height = min(frame.height, visible.height * 0.4)

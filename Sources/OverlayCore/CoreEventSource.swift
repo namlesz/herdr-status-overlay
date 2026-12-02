@@ -62,6 +62,7 @@ public final class CoreEventSource {
     private var eventsClient: CoreRPCClient?
     private var machineClient: CoreRPCClient?
     private static let machineRefresh = seconds(15)
+    private static let retryDelays: [Double] = [5, 10, 30]
     private static let silenceTimeout = seconds(45)
 
     public init(environment: [String: String], expectedPID: Int32, model: OverlayModel,
@@ -160,7 +161,8 @@ public final class CoreEventSource {
                 }
                 model.streamFailure("local", generation: generation, failure: failure)
                 failures += 1
-                let until = MonotonicClock.now() + seconds(SourcePoller.delay(afterFailures: failures, interval: 0, backoff: SourcePoller.backoff))
+                let delay = Self.retryDelays[min(failures, Self.retryDelays.count) - 1]
+                let until = MonotonicClock.now() + seconds(delay)
                 while !isStopped && !hasRefresh && MonotonicClock.now() < until { Thread.sleep(forTimeInterval: 0.05) }
                 lastMachineCheck = nil
             }

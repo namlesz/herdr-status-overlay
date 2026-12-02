@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 let source = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
@@ -20,19 +21,55 @@ for name in ["install-autostart", "uninstall-autostart"] {
 try "#!/bin/sh\nexit 0\n".write(to: helper, atomically: true, encoding: .utf8)
 let log = base.appendingPathComponent("launchctl.log")
 let fakeLaunchctl = fakeBin.appendingPathComponent("launchctl")
-try "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$FAKE_LAUNCHCTL_LOG\"\n".write(to: fakeLaunchctl, atomically: true, encoding: .utf8)
+try """
+#!/bin/sh
+printf '%s\\n' "$*" >> "$FAKE_LAUNCHCTL_LOG"
+if [ "$1" = bootstrap ]; then
+    case "$FAKE_BOOTSTRAP_STATUS" in
+        replace)
+            rm "$3"
+            printf replacement > "$3"
+            exit 7 ;;
+        unwritable)
+            chmod 500 "$(dirname "$3")"
+            exit 7 ;;
+        probe-lock)
+            output=$("$FAKE_UNINSTALLER" 2>&1) && exit 8
+            case "$output" in *'LaunchAgent is being changed'*) exit 0 ;; *) exit 8 ;; esac ;;
+        *) exit "$FAKE_BOOTSTRAP_STATUS" ;;
+    esac
+fi
+""".write(to: fakeLaunchctl, atomically: true, encoding: .utf8)
 for path in [helper.path, fakeLaunchctl.path] { try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path) }
-func run(_ name: String) -> Int32 {
+func run(_ name: String, bootstrapStatus: String = "0") -> Int32 {
     let process = Process(); process.executableURL = repo.appendingPathComponent("bin/\(name)")
     process.environment = ["HOME": home.path, "PATH": fakeBin.path + ":/usr/bin:/bin", "XDG_STATE_HOME": xdg.path,
                            "HC_SESSION": "session one", "HERDR_OVERLAY_SOCKET_PATH": "/tmp/fake socket.sock",
                            "HERDR_APP_HOME": "/tmp/app home", "HERDR_APP_BIN_PATH": "/tmp/herdr-app",
-                           "FAKE_LAUNCHCTL_LOG": log.path]
+                           "FAKE_LAUNCHCTL_LOG": log.path, "FAKE_BOOTSTRAP_STATUS": bootstrapStatus,
+                           "FAKE_UNINSTALLER": repo.appendingPathComponent("bin/uninstall-autostart").path]
     process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
     do { try process.run(); process.waitUntilExit(); return process.terminationStatus } catch { return -1 }
 }
-precondition(run("install-autostart") == 0, "installs only a scratch LaunchAgent")
 let plist = home.appendingPathComponent("Library/LaunchAgents/dev.herdr.status-overlay.plist")
+precondition(run("install-autostart", bootstrapStatus: "7") == 7 && !FileManager.default.fileExists(atPath: plist.path),
+             "failed bootstrap preserves the error and removes only the newly created plist")
+precondition(run("install-autostart", bootstrapStatus: "replace") == 7,
+             "bootstrap can fail after another operation replaces the plist")
+let replacement = try Data(contentsOf: plist)
+precondition(replacement == Data("replacement".utf8), "failed bootstrap does not delete a replacement plist")
+try FileManager.default.removeItem(at: plist)
+if getuid() != 0 {
+    let status = run("install-autostart", bootstrapStatus: "unwritable")
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: plist.deletingLastPathComponent().path)
+    precondition(status == 7 && FileManager.default.fileExists(atPath: plist.path),
+                 "a rollback error does not replace the bootstrap exit status")
+    try FileManager.default.removeItem(at: plist)
+}
+precondition(run("install-autostart", bootstrapStatus: "probe-lock") == 0,
+             "retry installs successfully while a concurrent uninstall is refused")
+let installCalls = try String(contentsOf: log, encoding: .utf8)
+precondition(!installCalls.contains("bootout gui/"), "uninstall never booted out the in-progress installation")
 let original = try Data(contentsOf: plist)
 let job = try PropertyListSerialization.propertyList(from: original, options: [], format: nil) as! [String: Any]
 let args = job["ProgramArguments"] as! [String]

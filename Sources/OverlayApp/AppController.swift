@@ -4,10 +4,9 @@ import OverlayCore
 final class AppController: NSObject, NSApplicationDelegate {
 
     private static let terminalBundleID = "dev.herdr.app"
-    private let sources: [SourceConfig]
+    private let source = SourceConfig.local
     private let model: OverlayModel
-    private let pollers: [SourcePoller]
-    private let eventSource: CoreEventSource?
+    private let eventSource: CoreEventSource
     private let panel: PanelController
     private let delivery = LatestSections()
     private var statusItem: NSStatusItem?
@@ -26,15 +25,10 @@ final class AppController: NSObject, NSApplicationDelegate {
         return ProcessRunner(limits: limits)
     }()
 
-    init(sources: [SourceConfig], stateDirectory: URL, read: @escaping ([String]) -> RunOutcome,
-         cancelRead: @escaping () -> Void, makeEventSource: ((OverlayModel) -> CoreEventSource?)? = nil) {
-        self.sources = sources
-        let model = OverlayModel(sources: sources)
+    init(stateDirectory: URL, environment: [String: String], corePID: Int32) {
+        let model = OverlayModel(sources: [.local])
         self.model = model
-        let eventSource = makeEventSource?(model)
-        self.eventSource = eventSource
-        pollers = sources.filter { $0.id != "local" || eventSource == nil }
-            .map { SourcePoller(source: $0, model: model, read: read, cancel: cancelRead) }
+        eventSource = CoreEventSource(environment: environment, expectedPID: corePID, model: model)
         panel = PanelController(stateFile: stateDirectory.appendingPathComponent("panel.json"))
         super.init()
     }
@@ -54,13 +48,11 @@ final class AppController: NSObject, NSApplicationDelegate {
         // Freshness and retention advance with time even when no read finishes.
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [model] _ in model.tick() }
         NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [model, pollers, eventSource] _ in
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [model, eventSource] _ in
                 model.wake()
-                pollers.forEach { $0.refresh() }
-                eventSource?.refresh()
+                eventSource.refresh()
             }
-        pollers.forEach { $0.start() }
-        eventSource?.start()
+        eventSource.start()
     }
 
     func shutdown() {
@@ -68,18 +60,15 @@ final class AppController: NSObject, NSApplicationDelegate {
         stopping = true
         timer?.invalidate()
         focusRunner.cancel()
-        pollers.forEach { $0.stop() }
-        eventSource?.stop()
-        _ = eventSource?.drain(timeout: 3)
-        // Children are in their own sessions; wait for each runner to finish its group cleanup.
-        for poller in pollers { _ = poller.drain(timeout: 3) }
+        eventSource.stop()
+        _ = eventSource.drain(timeout: 3)
         panel.saveState()
         exit(0)
     }
 
     /// Activates the Herdr GUI and selects the stable terminal address through its focus command.
     private func open(_ row: RowView) {
-        guard let source = sources.first(where: { $0.id == row.sourceID }),
+        guard row.sourceID == source.id,
               let arguments = source.focusArguments(paneID: row.key.paneID) else { return NSSound.beep() }
         // Not after the focus command: remote focus over ssh would delay the switch by seconds.
         Self.activateTerminal()
@@ -163,55 +152,44 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     @objc private func changeDogScale() {
-        let field = NSTextField(string: "\(panel.dogScalePercent)")
-        field.setAccessibilityLabel("Dog scale percentage")
-        field.placeholderString = "25–300"
-        field.frame = NSRect(x: 0, y: 0, width: 180, height: 24)
-        let alert = NSAlert()
-        alert.messageText = "Dog scale"
-        alert.informativeText = "Enter a whole-number percentage from 25 to 300."
-        alert.accessoryView = field
-        alert.addButton(withTitle: "Apply")
-        alert.addButton(withTitle: "Cancel")
-        alert.window.initialFirstResponder = field
-        NSApp.activate(ignoringOtherApps: true)
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        guard let percent = PanelState.parseDogScalePercent(field.stringValue) else {
-            let error = NSAlert()
-            error.messageText = "Invalid dog scale"
-            error.informativeText = "Enter a whole number from 25 to 300. The scale was not changed."
-            error.addButton(withTitle: "OK")
-            error.runModal()
-            return
-        }
+        guard let percent = editPercentage("Dog scale", value: panel.dogScalePercent,
+                                           range: PanelState.dogScalePercentRange) else { return }
         panel.setDogScalePercent(percent)
         dogScaleItem?.title = "Dog scale: \(panel.dogScalePercent)%…"
     }
 
     @objc private func changeBadgeOpacity() {
-        let field = NSTextField(string: "\(panel.badgeOpacityPercent)")
-        field.setAccessibilityLabel("Badge opacity percentage")
-        field.placeholderString = "0–100"
+        guard let percent = editPercentage("Badge opacity", value: panel.badgeOpacityPercent,
+                                           range: PanelState.badgeOpacityPercentRange,
+                                           note: "Reduce Transparency keeps the badge background opaque.") else { return }
+        panel.setBadgeOpacityPercent(percent)
+        badgeOpacityItem?.title = "Badge opacity: \(panel.badgeOpacityPercent)%…"
+    }
+
+    private func editPercentage(_ title: String, value: Int, range: ClosedRange<Int>, note: String? = nil) -> Int? {
+        let limits = "\(range.lowerBound)–\(range.upperBound)"
+        let field = NSTextField(string: String(value))
+        field.setAccessibilityLabel("\(title) percentage")
+        field.placeholderString = limits
         field.frame = NSRect(x: 0, y: 0, width: 180, height: 24)
         let alert = NSAlert()
-        alert.messageText = "Badge opacity"
-        alert.informativeText = "Enter a whole-number percentage from 0 to 100. Reduce Transparency keeps the badge background opaque."
+        alert.messageText = title
+        alert.informativeText = "Enter a whole-number percentage from \(limits)." + (note.map { " " + $0 } ?? "")
         alert.accessoryView = field
         alert.addButton(withTitle: "Apply")
         alert.addButton(withTitle: "Cancel")
         alert.window.initialFirstResponder = field
         NSApp.activate(ignoringOtherApps: true)
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        guard let percent = PanelState.parseBadgeOpacityPercent(field.stringValue) else {
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        guard let percent = PanelState.parsePercent(field.stringValue, in: range) else {
             let error = NSAlert()
-            error.messageText = "Invalid badge opacity"
-            error.informativeText = "Enter a whole number from 0 to 100. The opacity was not changed."
+            error.messageText = "Invalid percentage"
+            error.informativeText = "Enter a whole number from \(limits). The setting was not changed."
             error.addButton(withTitle: "OK")
             error.runModal()
-            return
+            return nil
         }
-        panel.setBadgeOpacityPercent(percent)
-        badgeOpacityItem?.title = "Badge opacity: \(panel.badgeOpacityPercent)%…"
+        return percent
     }
 
     @objc private func selectDirection(_ sender: NSMenuItem) {

@@ -1,6 +1,6 @@
 /// Why a read did not produce a usable snapshot. Never carries output content.
 public enum ReadFailure: Equatable {
-    case exit(Int32), signal(Int32), timeout, oversized, malformed, spawn(Int32)
+    case timeout, oversized, malformed
 }
 
 public struct RowView: Equatable {

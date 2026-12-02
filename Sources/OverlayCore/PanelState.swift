@@ -39,15 +39,9 @@ public struct PanelState: Codable {
 
     public func showsCompact(hovered: Bool) -> Bool { autoHide ? !hovered : minimized }
 
-    public static func parseDogScalePercent(_ input: String) -> Int? {
+    public static func parsePercent(_ input: String, in range: ClosedRange<Int>) -> Int? {
         guard let value = Int(input.trimmingCharacters(in: .whitespacesAndNewlines)),
-              dogScalePercentRange.contains(value) else { return nil }
-        return value
-    }
-
-    public static func parseBadgeOpacityPercent(_ input: String) -> Int? {
-        guard let value = Int(input.trimmingCharacters(in: .whitespacesAndNewlines)),
-              badgeOpacityPercentRange.contains(value) else { return nil }
+              range.contains(value) else { return nil }
         return value
     }
 

@@ -33,7 +33,7 @@ struct OverlayLayoutCheck {
             require(stairs.frameIndex(at: 1) == 3, "hold the last scene at the end of the transition")
         }
         let stairFrames = try AutoHideStairs.allCases.flatMap(\.frameNames).map { name in
-            guard let url = Bundle.module.url(forResource: name, withExtension: "png", subdirectory: "Corgi") else {
+            guard let url = Bundle.module.url(forResource: name, withExtension: "png", subdirectory: "Dog") else {
                 throw CocoaError(.fileNoSuchFile, userInfo: [NSFilePathErrorKey: name + ".png"])
             }
             return try Data(contentsOf: url)
@@ -53,7 +53,7 @@ struct OverlayLayoutCheck {
         let panel = children.first { $0.label == "panel" }!.value as! NSPanel
         let scroll = children.first { $0.label == "scroll" }!.value as! NSScrollView
         let root = panel.contentView!
-        let dog = children.first { $0.label == "corgi" }!.value as! NSView
+        let dog = children.first { $0.label == "dog" }!.value as! NSView
         func dogFrame() -> NSRect {
             root.layoutSubtreeIfNeeded()
             return panel.convertToScreen(dog.convert(dog.bounds, to: nil))
@@ -62,11 +62,11 @@ struct OverlayLayoutCheck {
             let children = Mirror(reflecting: controller).children
             let panel = children.first { $0.label == "panel" }!.value as! NSPanel
             let root = panel.contentView!
-            let dog = children.first { $0.label == "corgi" }!.value as! NSView
+            let dog = children.first { $0.label == "dog" }!.value as! NSView
             root.layoutSubtreeIfNeeded()
             return panel.convertToScreen(dog.convert(dog.bounds, to: nil))
         }
-        var store = Store(sources: [.local(executable: "/fake")])
+        var store = Store(sources: [.local])
         func rows(in view: NSView) -> [NSView] {
             (String(describing: type(of: view)) == "ClickableRow" ? [view] : []) + view.subviews.flatMap { rows(in: $0) }
         }
@@ -188,8 +188,8 @@ struct OverlayLayoutCheck {
         try renderRows([agent("one", "done", "updated")])
         require(rows(in: root).count == 1 && rows(in: root)[0] === originalRows[0], "row removal keeps remaining identity")
         do {
-            var twoSources = Store(sources: [.local(executable: "/fake"),
-                SourceConfig(id: "other", label: "Other", command: [], interval: 2, staleAfter: seconds(45))])
+            var twoSources = Store(sources: [.local,
+                SourceConfig(id: "other", label: "Other", staleAfter: seconds(45))])
             let data = try JSONSerialization.data(withJSONObject: ["result": ["terminals": [agent("shared", "working", "task")]]])
             let records = try AgentListParser.parse(data)
             for id in ["local", "other"] {
@@ -293,7 +293,7 @@ struct OverlayLayoutCheck {
             let before = dogFrame()
             controller.render(store.view(now: seconds(1)))
             let after = dogFrame()
-            require(before == after, "counter changes must not move corgi")
+            require(before == after, "counter changes must not move dog")
             widths.append(badge(in: controller)!.bounds.width)
         }
         require(widths[0] < widths[1] && widths[1] < widths[2] && widths[0] == widths[3],
@@ -350,7 +350,7 @@ struct OverlayLayoutCheck {
                 controller.render(store.view(now: seconds(1)))
                 require(dogFrame() == before, "hiding and restoring badge keeps mascot fixed")
                 require((badge(in: controller) == nil) == (status == "idle"),
-                        "idle-only auto-hide shows just corgi; active counters restore badge")
+                        "idle-only auto-hide shows just dog; active counters restore badge")
                 if let workBadge = badge(in: controller) {
                     let workspace = NSWorkspace.shared
                     requireBadgeOpacity(64, on: workBadge)
@@ -368,7 +368,7 @@ struct OverlayLayoutCheck {
         }
         // Row-only changes must keep compact views alive, but still reach the expanded list and mascot.
         let now = MonotonicClock.now()
-        var compactStore = Store(sources: [.local(executable: "/fake")])
+        var compactStore = Store(sources: [.local])
         func renderCompact(title: String, status: String = "done", publish: Bool = true) throws {
             let data = try JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": 1, "result": ["terminals": [
                 ["address": "busy", "state": "live", "reported": true, "status": ["state": "working"], "title": title],

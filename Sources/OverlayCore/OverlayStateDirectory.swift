@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public enum OverlayStateDirectory {
@@ -16,5 +17,26 @@ public enum OverlayStateDirectory {
         try manager.createDirectory(at: defaultURL, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try manager.copyItem(at: legacy, to: destination)
         return defaultURL
+    }
+
+    /// A nil result means another overlay owns the lock. The caller keeps a successful descriptor open until exit.
+    public static func acquireInstanceLock(in directory: URL) throws -> Int32? {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let path = directory.appendingPathComponent("overlay.lock").path
+        let fd = open(path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        var locked = false
+        defer { if !locked { close(fd) } }
+        var info = stat()
+        guard fstat(fd, &info) == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        guard info.st_mode & S_IFMT == S_IFREG else { throw POSIXError(.EINVAL) }
+        guard info.st_uid == getuid() else { throw POSIXError(.EPERM) }
+        if flock(fd, LOCK_EX | LOCK_NB) != 0 {
+            let error = errno
+            if error == EWOULDBLOCK { return nil }
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(error))
+        }
+        locked = true
+        return fd
     }
 }

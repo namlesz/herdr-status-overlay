@@ -3,17 +3,12 @@ import Foundation
 public struct SourceConfig {
     public let id: String
     public let label: String
-    public let command: [String]
-    public let interval: Double
     public let staleAfter: UInt64
     public static let retention = seconds(60)
+    public static let local = SourceConfig(id: "local", label: "Herdr", staleAfter: seconds(45))
 
-    public init(id: String, label: String, command: [String], interval: Double, staleAfter: UInt64) {
-        self.id = id; self.label = label; self.command = command; self.interval = interval; self.staleAfter = staleAfter
-    }
-
-    public static func local(executable: String) -> SourceConfig {
-        SourceConfig(id: "local", label: "Herdr", command: [executable], interval: 2, staleAfter: seconds(45))
+    public init(id: String, label: String, staleAfter: UInt64) {
+        self.id = id; self.label = label; self.staleAfter = staleAfter
     }
 
     public func focusArguments(paneID: String) -> [String]? {

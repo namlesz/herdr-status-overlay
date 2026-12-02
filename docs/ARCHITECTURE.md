@@ -7,7 +7,7 @@ Pi adapter (optional) → own terminal label → existing Herdr core
 existing Herdr core → OverlayCore → OverlayApp (AppKit)
 ```
 
-- [OverlayCore](../Sources/OverlayCore) owns socket discovery, RPC, event reduction, agent status and completion rules, and the model. The active path is [CoreEventSource](../Sources/OverlayCore/CoreEventSource.swift); the generic polling code is not the active source of terminal status.
+- [OverlayCore](../Sources/OverlayCore) owns socket discovery, RPC, event reduction, agent status and completion rules, and the model. [CoreEventSource](../Sources/OverlayCore/CoreEventSource.swift) delivers the aggregated stream to that model.
 - [OverlayApp](../Sources/OverlayApp) owns process startup, the AppKit panel and its interaction with the macOS session. [OverlaySelfCheck](../Sources/OverlaySelfCheck) exercises core behavior without a visible window.
 - The [Pi adapter](PI.md) is optional. Its label travels through the same Herdr event stream as the other terminal data; the helper does not talk directly to Pi.
 

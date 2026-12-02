@@ -1,6 +1,5 @@
 // Cuts the green-screen dog sheets in Art/dog into transparent mascot frames.
-// Usage, from the repository root: swift scripts/prepare-corgi-assets.swift
-// Retains the legacy Resources/Corgi directory and script name; the art is now the approved dog.
+// Usage, from the repository root: swift scripts/prepare-dog-assets.swift
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -9,7 +8,7 @@ import UniformTypeIdentifiers
 let cell = 512
 let canvas = 512
 let padding = 16
-let output = URL(fileURLWithPath: "Sources/OverlayApp/Resources/Corgi")
+let output = URL(fileURLWithPath: "Sources/OverlayApp/Resources/Dog")
 let sheets = URL(fileURLWithPath: "Art/dog")
 
 /// Each sequence shares a crop box so motion between its 2×2 cells survives the cut.
@@ -215,5 +214,5 @@ for (band, gray) in [(0, 0.20), (1, 0.92)] {
     }
 }
 try FileManager.default.createDirectory(at: URL(fileURLWithPath: ".build"), withIntermediateDirectories: true)
-write(sheet.makeImage()!, to: URL(fileURLWithPath: ".build/corgi-contact-sheet.png"))
-print("scale \(String(format: "%.3f", scale)); contact sheet .build/corgi-contact-sheet.png")
+write(sheet.makeImage()!, to: URL(fileURLWithPath: ".build/dog-contact-sheet.png"))
+print("scale \(String(format: "%.3f", scale)); contact sheet .build/dog-contact-sheet.png")

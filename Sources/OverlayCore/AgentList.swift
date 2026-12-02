@@ -5,10 +5,7 @@ public enum ServerStatus: String { case working, blocked, done, idle, unknown }
 
 public struct AgentKey: Hashable, Comparable {
     public let paneID: String
-    public let terminalID: String?
-    public init(paneID: String, terminalID: String? = nil) { self.paneID = paneID; self.terminalID = terminalID }
-    public static func == (a: AgentKey, b: AgentKey) -> Bool { a.paneID == b.paneID }
-    public func hash(into hasher: inout Hasher) { hasher.combine(paneID) }
+    public init(paneID: String) { self.paneID = paneID }
     public static func < (a: AgentKey, b: AgentKey) -> Bool { a.paneID < b.paneID }
 }
 

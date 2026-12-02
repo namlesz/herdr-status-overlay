@@ -25,11 +25,10 @@ if CommandLine.arguments.contains("--watch-core") {
 }
 
 let environment = ProcessInfo.processInfo.environment
-guard let core = CoreRPCClient(environment: environment) else { die("Herdr core is not available on its existing local socket.") }
-if let expected = environment["HERDR_OVERLAY_EXPECTED_CORE_PID"], Int32(expected) != core.pid {
+guard let corePID = CoreRPCClient(environment: environment)?.pid else { die("Herdr core is not available on its existing local socket.") }
+if let expected = environment["HERDR_OVERLAY_EXPECTED_CORE_PID"], Int32(expected) != corePID {
     die("The observed Herdr core changed before overlay startup.")
 }
-core.reconnect() // Only the PID check used this socket; event sources open their own pinned connections.
 let home = environment["HOME"] ?? NSHomeDirectory()
 let stateURL: URL
 do {
@@ -39,21 +38,15 @@ do {
     die("Unable to copy overlay settings; original settings were left untouched: \(error)")
 }
 
-try? FileManager.default.createDirectory(at: stateURL, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-let lockPath = stateURL.appendingPathComponent("overlay.lock").path
-let lockFD = open(lockPath, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
-var lockInfo = stat()
-guard lockFD >= 0, fstat(lockFD, &lockInfo) == 0, lockInfo.st_mode & S_IFMT == S_IFREG,
-      lockInfo.st_uid == getuid(), flock(lockFD, LOCK_EX | LOCK_NB) == 0 else { exit(0) }
+do {
+    guard try OverlayStateDirectory.acquireInstanceLock(in: stateURL) != nil else { exit(0) }
+} catch {
+    die("Unable to lock overlay state directory \(stateURL.path): \(error)")
+}
 // Foundation Process already gives supervised children their own process group; setsid would fail with EPERM.
 guard getpgrp() == getpid() || setsid() >= 0 else { die("Unable to detach overlay session.") }
 var stopOverlay: () -> Void = { exit(0) }
-let serverWatch = ServerLifetime.watch(pid: core.pid) { stopOverlay() }
-let source = SourceConfig.local(executable: "core-rpc")
-let readCore: ([String]) -> RunOutcome = { _ in
-    do { return .exited(0, stdout: try core.snapshot(), stderrBytes: 0) }
-    catch { return .timedOut }
-}
+let serverWatch = ServerLifetime.watch(pid: corePID) { stopOverlay() }
 
 signal(SIGPIPE, SIG_IGN)
 let app = NSApplication.shared
@@ -65,8 +58,7 @@ if let image = dlopen(nil, RTLD_NOW), let defaultConnection = dlsym(image, "_CGS
     let connection = unsafeBitCast(defaultConnection, to: CGSDefaultConnection.self)()
     _ = unsafeBitCast(setProperty, to: CGSSetConnectionProperty.self)(connection, connection, "SetsCursorInBackground" as CFString, kCFBooleanTrue)
 }
-let controller = AppController(sources: [source], stateDirectory: stateURL, read: readCore, cancelRead: { core.cancel() },
-                               makeEventSource: { model in CoreEventSource(environment: environment, expectedPID: core.pid, model: model) })
+let controller = AppController(stateDirectory: stateURL, environment: environment, corePID: corePID)
 app.delegate = controller
 stopOverlay = { controller.shutdown() }
 var signalSources: [DispatchSourceSignal] = []
@@ -77,5 +69,5 @@ for number in [SIGHUP, SIGTERM, SIGINT] {
 }
 _ = serverWatch
 
-print("Herdr Status Overlay connected read-only to core PID \(core.pid).")
+print("Herdr Status Overlay connected read-only to core PID \(corePID).")
 app.run()

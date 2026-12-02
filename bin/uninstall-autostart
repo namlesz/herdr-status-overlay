@@ -6,16 +6,29 @@ helper="$root/.build/release/HerdrStatusOverlay"
 uid=$(id -u)
 plist="$home/Library/LaunchAgents/dev.herdr.status-overlay.plist"
 [ -f "$plist" ] || { echo "No Herdr Status Overlay LaunchAgent found."; exit 0; }
-python3 - "$plist" "$helper" "$root" <<'PY'
-import plistlib, sys
-path, helper, root = sys.argv[1:]
-with open(path, "rb") as f: job = plistlib.load(f)
-if (job.get("Label") != "dev.herdr.status-overlay" or
-        job.get("ProgramArguments") != [helper, "--watch-core"] or job.get("WorkingDirectory") != root):
-    raise SystemExit("Refusing to remove an unrelated LaunchAgent")
+python3 - "$plist" "$helper" "$root" "$uid" <<'PY'
+import fcntl, os, plistlib, subprocess, sys
+path, helper, root, uid = sys.argv[1:]
+with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as f:
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise SystemExit("LaunchAgent is being changed; retry when the other operation finishes")
+    if not os.path.samestat(os.fstat(f.fileno()), os.lstat(path)):
+        raise SystemExit("LaunchAgent changed during uninstall; retry")
+    job = plistlib.load(f)
+    label = "dev.herdr.status-overlay"
+    if (job.get("Label") != label or job.get("ProgramArguments") != [helper, "--watch-core"]
+            or job.get("WorkingDirectory") != root):
+        raise SystemExit("Refusing to remove an unrelated LaunchAgent")
+    domain = f"gui/{uid}"
+    if subprocess.run(["launchctl", "print", f"{domain}/{label}"],
+                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+        code = subprocess.run(["launchctl", "bootout", domain, path]).returncode
+        if code:
+            sys.exit(128 - code if code < 0 else code)
+    if not os.path.samestat(os.fstat(f.fileno()), os.lstat(path)):
+        raise SystemExit("LaunchAgent changed during uninstall; retry")
+    os.unlink(path)
 PY
-if launchctl print "gui/$uid/dev.herdr.status-overlay" >/dev/null 2>&1; then
-    launchctl bootout "gui/$uid" "$plist"
-fi
-rm "$plist"
 echo "Removed Herdr Status Overlay LaunchAgent."

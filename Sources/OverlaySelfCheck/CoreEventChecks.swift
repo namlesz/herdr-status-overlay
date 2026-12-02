@@ -69,7 +69,7 @@ func checkCoreEvents() {
         let records = try reducer.apply(event(2, "labels", "host/t7", ["labels": [label: "v1:2:1"]]))!
         let jobs = records.first?.backgroundJobs
         expect(jobs?.running == 2 && jobs?.finished == 1, "remote Pi label is reduced to background counts")
-        var store = Store(sources: [.local(executable: "/fake")])
+        var store = Store(sources: [.local])
         store.succeed("local", generation: 0, agents: records, now: 0)
         let row = store.view(now: 0)[0].rows[0]
         let freshPi = store.view(now: 0)
@@ -276,7 +276,7 @@ func checkCoreEvents() {
 
     do {
         var now: UInt64 = 0
-        let model = OverlayModel(sources: [.local(executable: "/fake")], clock: { now })
+        let model = OverlayModel(sources: [.local], clock: { now })
         let records = try CoreEventReducer(snapshot: ["seq": 1, "terminals": [terminal("t1")]]).currentRecords()
         let generation = model.begin("local")
         model.streamUpdate("local", generation: generation, agents: records, baseline: true)
@@ -353,7 +353,7 @@ func checkCoreEvents() {
         let unknown = try AgentListParser.parse(JSONSerialization.data(withJSONObject: ["result": ["terminals": [terminal("unknown", "future", turn: 9, seen: "0")]]]))[0]
         check(tracker.display(unknown) == .unknown, "unknown status remains unknown despite unread label")
         var labelNow = seconds(90)
-        let labelModel = OverlayModel(sources: [.local(executable: "/fake")], clock: { labelNow })
+        let labelModel = OverlayModel(sources: [.local], clock: { labelNow })
         let labelGeneration = labelModel.begin("local")
         var labelReducer = try CoreEventReducer(snapshot: ["seq": 1, "terminals": [terminal("t1", "idle", turn: 6, seen: "6")]])
         labelModel.streamUpdate("local", generation: labelGeneration, agents: try labelReducer.currentRecords(), baseline: true)
