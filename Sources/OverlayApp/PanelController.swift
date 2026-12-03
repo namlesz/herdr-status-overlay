@@ -434,7 +434,6 @@ final class PanelController: NSObject, NSWindowDelegate {
         let sameSummary = compact && rendered.map { previous in
             previous.isEmpty == sections.isEmpty
                 && SectionView.activeCounts(in: previous) == SectionView.activeCounts(in: sections)
-                && SectionView.backgroundActivity(in: previous) == SectionView.backgroundActivity(in: sections)
                 && previous.filter(\.stale).map(\.label) == sections.filter(\.stale).map(\.label)
         } == true
         let previous = rendered
@@ -768,19 +767,18 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     private func addCompactSummary(_ sections: [SectionView]) {
         let counts = SectionView.activeCounts(in: sections)
-        let background = SectionView.backgroundActivity(in: sections)
         addDogCorner()
         let unavailable = sections.filter(\.stale).map(\.label)
         if state.autoHide {
             contentWidth = mascotSide + 16
-            if counts?.isEmpty != true || background.isVisible {
-                addCompactBadge(counts, background: background, unavailable: unavailable)
+            if counts?.isEmpty != true {
+                addCompactBadge(counts, unavailable: unavailable)
             }
             return
         }
         let card = makeCard(fillWidth: false, speechTail: true)
         let counters = countView(counts, order: [.working, .blocked, .done],
-                                 emptyText: "No active agents", background: background)
+                                 emptyText: "No active agents")
         // Measure before attaching to the old panel width; stack fitting sizes can retain that width.
         let counterWidth = counters.fittingSize.width
         let button = toggleButton()
@@ -803,9 +801,9 @@ final class PanelController: NSObject, NSWindowDelegate {
         layer.backgroundColor = NSColor(srgbRed: 0.075, green: 0.10, blue: 0.125, alpha: alpha).cgColor
     }
 
-    private func addCompactBadge(_ counts: [DisplayStatus: Int]?, background: BackgroundActivity, unavailable: [String]) {
+    private func addCompactBadge(_ counts: [DisplayStatus: Int]?, unavailable: [String]) {
         guard let root = panel.contentView else { return }
-        let counters = countView(counts, order: [.working, .blocked, .done], badgeStyle: true, background: background)
+        let counters = countView(counts, order: [.working, .blocked, .done], badgeStyle: true)
         let badge = NSStackView(views: [counters])
         let horizontalInset: CGFloat = 11.25
         let width = ceil(counters.fittingSize.width + 2 * horizontalInset)
@@ -950,8 +948,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     /// Counters as colored icons with numbers; words only in the tooltip.
     private func countView(_ counts: [DisplayStatus: Int]?,
                            order: [DisplayStatus] = [.working, .blocked, .done, .idle, .unknown],
-                           emptyText: String = "no agents", badgeStyle: Bool = false,
-                           background: BackgroundActivity? = nil) -> NSView {
+                           emptyText: String = "no agents", badgeStyle: Bool = false) -> NSView {
         guard let counts else { return label("—", size: badgeStyle ? 15 : 13, secondary: true) }
         var views: [NSView] = []
         var summary: [String] = []
@@ -970,24 +967,6 @@ final class PanelController: NSObject, NSWindowDelegate {
             pair.spacing = badgeStyle ? 5 : 3
             views.append(pair)
             summary.append("\(count) \(statusName(status))")
-        }
-        if let background, background.isVisible {
-            let value = background.running == 0 ? "?" : "\(background.running)\(background.isLowerBound ? "+" : "")"
-            let description = background.running == 0 ? "Background job count incomplete" : "\(value) running in background"
-            let size: CGFloat = badgeStyle ? 11.25 : 12
-            let icon = NSImageView()
-            icon.image = NSImage(systemSymbolName: "clock", accessibilityDescription: "Background jobs")?
-                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: size, weight: .regular))
-            icon.contentTintColor = badgeStyle ? NSColor(srgbRed: 0.64, green: 0.80, blue: 0.91, alpha: 1) : .systemBlue
-            icon.widthAnchor.constraint(equalToConstant: size + (badgeStyle ? 2.5 : 2)).isActive = true
-            let number = label(value, size: badgeStyle ? 15 : 13)
-            if badgeStyle { number.textColor = NSColor(srgbRed: 0.98, green: 0.95, blue: 0.89, alpha: 1) }
-            let pair = NSStackView(views: [icon, number])
-            pair.alignment = .centerY
-            pair.spacing = badgeStyle ? 5 : 3
-            pair.setAccessibilityLabel(description)
-            views.append(pair)
-            summary.append(description)
         }
         guard !views.isEmpty else { return label(emptyText, size: 13, secondary: true) }
         let counters = NSStackView(views: views)
@@ -1019,17 +998,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     }
 
     private func rowDetail(_ row: RowView) -> String? {
-        var parts: [String] = []
-        if let jobs = row.backgroundJobs {
-            if jobs.runningIsLowerBound {
-                parts.append(jobs.running > 0 ? "\(jobs.running)+ in background" : "Background count incomplete")
-            } else if jobs.running > 0 {
-                parts.append("\(jobs.running) in background")
-            }
-            if jobs.finished > 0 { parts.append("\(jobs.finished) finished") }
-        }
-        if let activity = row.activity, activity != row.label { parts.append(activity) }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        row.activity == row.label ? nil : row.activity
     }
     private func addActivity(_ activity: String, to details: ClickableRow) {
         let field = label(activity, size: 12, secondary: true)

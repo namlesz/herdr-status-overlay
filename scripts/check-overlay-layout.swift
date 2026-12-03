@@ -132,13 +132,15 @@ struct OverlayLayoutCheck {
         require(selected?.activity == "updated" && selected?.status == .done, "click uses updated row payload")
         var pi = agent("one", "idle", "Pi")
         pi["status"] = ["state": "idle", "app": "Pi"]
-        pi["labels"] = ["overlay.pi-jobs": "v1:2:1"]
+        pi["turn"] = 1
+        pi["labels"] = ["herdr.seen": "1"]
+        pi["records"] = ["overlay/pi-background": ["state": "working"]]
         try renderRows([pi])
-        require(originalRow.arrangedSubviews.count == 2 && originalActivity.stringValue == "2 in background · 1 finished",
-                "background counts appear without an activity title")
-        pi.removeValue(forKey: "labels")
+        require(originalRow.arrangedSubviews.count == 1 && originalRow.toolTip?.contains("in progress") == true,
+                "active records use the ordinary working status without a detail line")
+        pi.removeValue(forKey: "records")
         try renderRows([pi])
-        require(originalRow.arrangedSubviews.count == 1, "clearing background counts removes detail line")
+        require(originalRow.toolTip?.contains("idle") == true, "clearing active records restores the ordinary idle row")
         try renderRows([agent("one", "done", "updated"), agent("two", "idle", "second"), agent("three", "working", "third")])
         controller.render(store.view(now: seconds(50)))
         require(rows(in: root).contains { $0 === row }, "stale transition retains row identity")
@@ -382,21 +384,13 @@ struct OverlayLayoutCheck {
             (view as? NSTextField)?.stringValue == text || view.subviews.contains { containsText(text, in: $0) }
         }
         var backgroundPi = agent("quiet", "idle", "Pi")
-        backgroundPi["status"] = ["state": "idle", "app": "Pi"]
-        let idleDogFrame = dogFrame()
-        for (value, number) in [("v1:2:0", "2"), ("v1:3+:0", "3+"), ("v1:0+:0", "?")] {
-            backgroundPi["labels"] = ["overlay.pi-jobs": value]
-            try renderRows([backgroundPi])
-            let workBadge = badge(in: controller)
-            require(workBadge.map { containsText(number, in: $0) } == true
-                    && workBadge?.toolTip?.localizedCaseInsensitiveContains("background") == true,
-                    "idle Pi with background activity shows its own counter")
-            require(dogFrame() == idleDogFrame, "changing background counts keeps the mascot fixed")
-        }
-        backgroundPi["labels"] = ["overlay.pi-jobs": "v1:0:1"]
+        backgroundPi["records"] = ["overlay/pi-background": ["state": "working"], "another": ["state": "working"]]
         try renderRows([backgroundPi])
-        require(badge(in: controller) == nil && dogFrame() == idleDogFrame,
-                "finished-only background work leaves just the mascot")
+        let workBadge = badge(in: controller)
+        require(workBadge?.toolTip == "1 in progress", "two active records use one ordinary working counter")
+        backgroundPi.removeValue(forKey: "records")
+        try renderRows([backgroundPi])
+        require(badge(in: controller) == nil, "clearing active records leaves just the mascot")
         func textValues(in view: NSView) -> [String] {
             let own = (view as? NSTextField).map { [$0.stringValue] } ?? []
             return own + view.subviews.flatMap(textValues)

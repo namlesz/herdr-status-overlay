@@ -6,12 +6,14 @@ In a Herdr-managed terminal, start Pi with the adapter enabled:
 pi -e /absolute/path/to/herdr-status-overlay/integrations/pi-background-overlay.mjs
 ```
 
-Enable it on each machine where Pi runs. The terminal must be managed by Herdr and `hc` must be on Pi's `PATH`.
+Enable it on each machine where Pi runs. It runs only in an interactive Pi session in a Herdr-managed terminal.
 
-The adapter listens to `pi-background-tasks` and `pi-subagents`. On changes it writes only aggregate counts to its own terminal's `overlay.pi-jobs` label using `hc label`. It does not forward commands, logs or results. The native helper reads the label from the existing event stream; it never runs `hc label` itself.
+The adapter recognizes jobs started by `npm:pi-background` (tested against the 0.4.8 contract), including `bg_run` and the package's Bash handoff. While at least one tracked job is active, it sends a named OSC 7501 `working` record. It clears only that record after the last finish or on shutdown; it never replaces Pi's root status or sends commands, logs or results. The overlay uses the same [ordinary working status](PANEL.md) for all agents' active records, including records from Claude Code and other extensions that emit their own.
 
-The expanded Pi row can show `2 in background · 1 finished`. Running jobs keep the solo work animation active even if Pi is idle, without changing its session status, agent counts or pair activity. Clicking the row still focuses the Pi session. Other agents are unchanged.
+`pi-subagents` reports its own OSC 7501 records. It does not need this adapter and uses the same working status, without a separate counter.
 
-Finished counts cover runs observed since the adapter started in the current session, including failures and cancellations. A truncated subagent snapshot makes the running count a lower bound (for example, `20+ in background`).
+If a finish notification bypasses Pi's extension hooks, as can happen with `/bg kill`, the adapter checks Pi's current session branch once a minute while it has tracked jobs. This checks for missed finish messages, not live processes. If none appears, the adapter stops reporting an unconfirmed job after about 30 minutes, even if it is still running. Jobs already running when the adapter loads are not discovered.
 
-See [testing](TESTING.md) for adapter and label-contract changes. For Pi as a **coding harness**, not this integration, see [Pi tool workflow](PI-TOOLS.md).
+The former `pi-background-tasks` and label-based job counts are no longer supported.
+
+See [testing](TESTING.md) for adapter and OSC contract changes. For Pi as a **coding harness**, not this integration, see [Pi tool workflow](PI-TOOLS.md).

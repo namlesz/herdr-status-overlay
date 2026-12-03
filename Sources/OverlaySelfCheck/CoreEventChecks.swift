@@ -62,65 +62,68 @@ func checkCoreEvents() {
     } catch { check(false, "valid wire notifications reduce: \(error)") }
 
     do {
-        var pi = terminal("host/t7", "idle")
-        pi["status"] = ["state": "idle", "app": "pi"]
-        var reducer = try CoreEventReducer(snapshot: ["seq": 1, "terminals": [pi]])
-        let label = "overlay.pi-jobs"
-        let records = try reducer.apply(event(2, "labels", "host/t7", ["labels": [label: "v1:2:1"]]))!
-        let jobs = records.first?.backgroundJobs
-        expect(jobs?.running == 2 && jobs?.finished == 1, "remote Pi label is reduced to background counts")
+        let address = "host/t7"
+        let subagent = ["subagents/run": ["state": "working", "app": "pi-subagents"]]
+        let active = subagent.merging(["overlay/pi-background": ["state": "working"]]) { first, _ in first }
+        var remote = terminal(address, "working")
+        remote["status"] = ["state": "working", "app": "pi"]
+        remote["records"] = active
+        var reducer = try CoreEventReducer(snapshot: ["seq": 1, "terminals": [remote]])
         var store = Store(sources: [.local])
-        store.succeed("local", generation: 0, agents: records, now: 0)
-        let row = store.view(now: 0)[0].rows[0]
-        let freshPi = store.view(now: 0)
-        let background = SectionView.backgroundActivity(in: freshPi)
-        check(background.running == 2 && !background.isLowerBound, "compact background total is separate from idle agent status")
-        check(MascotMood.select(in: freshPi, now: 0) == .working && MascotMood.workingCount(in: freshPi) == 0,
-              "background work animates the solo mascot without scheduling pair work")
-        check(row.status == .idle && row.backgroundJobs == jobs && row.completionEventAt == nil,
-              "Pi counts do not change the agent status or celebrate completion")
-        check(store.view(now: seconds(50))[0].rows[0].backgroundJobs == nil, "stale Pi counts are hidden")
-        let stalePi = store.view(now: seconds(50))
-        check(!SectionView.backgroundActivity(in: stalePi).isVisible && MascotMood.select(in: stalePi, now: seconds(50)) == .unavailable,
-              "stale sources cannot keep the background counter or work animation active")
-        check(!SectionView.isQuiet(freshPi) && !SectionView.isQuiet(stalePi),
-              "running Pi jobs and stale snapshots both prevent idle hiding")
+        store.succeed("local", generation: 0, agents: try reducer.currentRecords(), now: 0)
 
-        var seq = 2
-        seq += 1
-        let partial = try reducer.apply(event(seq, "labels", "host/t7", ["labels": [label: "v1:0+:1"]]))?.first?.backgroundJobs
-        expect(partial?.running == 0 && partial?.runningIsLowerBound == true && partial?.finished == 1,
-               "truncated Pi running counts are not presented as exact")
-        for (state, labels, quiet) in [
-            ("idle", ["herdr.seen": "1", label: "v1:0:1"], true),
-            ("done", ["herdr.seen": "1"], true),
-            ("idle", ["herdr.seen": "0"], false),
-            ("idle", ["herdr.seen": "1", label: "v1:0+:1"], false),
-            ("working", ["herdr.seen": "1"], false),
-            ("blocked", ["herdr.seen": "1"], false),
-            ("future-state", ["herdr.seen": "1"], false),
-        ] {
-            var candidate = pi
-            candidate["status"] = ["state": state, "app": "pi"]
-            candidate["turn"] = 1
-            candidate["labels"] = labels
-            let agents = try CoreEventReducer(snapshot: ["seq": 1, "terminals": [candidate]]).currentRecords()
-            store.succeed("local", generation: 0, agents: agents, now: 0)
-            check(SectionView.isQuiet(store.view(now: 0)) == quiet, "idle hiding eligibility: \(state), \(labels)")
+        func update(_ seq: UInt64, _ root: String, _ records: [String: Any]) throws -> [AgentRecord] {
+            let frame: [String: Any] = ["status": ["state": root, "app": "pi"], "records": records, "reported": true]
+            let agents = try reducer.apply(event(seq, "status", address, frame))!
+            store.succeed("local", generation: 0, agents: agents, now: seconds(Double(seq)))
+            return agents
         }
-        for bad in ["v2:2:1", "v1:-1:1", "v1:+1:1", "v1:65536:1", "v1:0:0", "v1:1:2:3", "", "v1::2"] {
-            seq += 1
-            let updated = try reducer.apply(event(seq, "labels", "host/t7", ["labels": [label: bad]]))
-            expect(updated?.first?.backgroundJobs == nil && updated?.first?.status == .idle, "invalid Pi count is ignored: \(bad)")
+        let done = try update(2, "done", active)
+        let busy = store.view(now: seconds(2))
+        check(done.first?.status == .done && busy[0].rows[0].status == .working, "OSC work changes display, not root status")
+        check(busy[0].rows[0].completionEventAt == nil && SectionView.activeCounts(in: busy) == [.working: 1],
+              "ongoing background work suppresses completion and counts as one working agent")
+        check(MascotMood.select(in: busy, now: seconds(2)) == .working && !SectionView.isQuiet(busy),
+              "background work uses the normal animation and prevents auto-hide")
+        _ = try update(3, "blocked", [:])
+        let blocked = store.view(now: seconds(3))[0].rows[0]
+        check(blocked.status == .blocked && blocked.completionEventAt == nil, "root blocked takes precedence even after records clear")
+        _ = try update(4, "idle", subagent)
+        check(store.view(now: seconds(4))[0].rows[0].status == .working, "a remaining native subagent keeps the same working status")
+        _ = try update(5, "idle", ["retained": ["state": "error"], "finished": ["state": "done"], "invalid": false])
+        let finished = store.view(now: seconds(5))[0].rows[0]
+        check(finished.status == .done && finished.completionEventAt == seconds(5), "deferred completion survives blocked and releases when records clear")
+
+        _ = try update(6, "done", [:])
+        _ = try update(7, "idle", active)
+        check(store.view(now: seconds(7))[0].rows[0].completionEventAt == nil, "new background work hides an already scheduled celebration")
+        _ = try update(8, "idle", [:])
+        let resumed = store.view(now: seconds(8))
+        check(resumed[0].rows[0].completionEventAt == seconds(6), "ending background work restores the original completion timestamp")
+        check(MascotMood.select(in: resumed, now: seconds(9)) != .celebrating, "an already scheduled celebration does not gain extra time")
+
+        _ = try update(9, "done", active)
+        store.rebaseline("local")
+        _ = try update(10, "done", [:])
+        check(store.view(now: seconds(10))[0].rows[0].completionEventAt == nil, "clearing a record after rebaseline does not replay completion")
+
+        var claude = terminal("t8", "idle", turn: 1, seen: "1")
+        claude["status"] = ["state": "idle", "app": "claude-code"]
+        claude["records"] = ["some-child": ["state": "working"]]
+        func renderClaude() throws -> [SectionView] {
+            let agents = try CoreEventReducer(snapshot: ["seq": 1, "terminals": [claude]]).currentRecords()
+            store.succeed("local", generation: 0, agents: agents, now: seconds(10))
+            return store.view(now: seconds(10))
         }
-        _ = try reducer.apply(event(seq + 1, "labels", "host/t7", ["labels": [label: "v1:1:1"]]))
-        expect(try reducer.apply(event(seq + 2, "labels", "host/t7", ["labels": [:]]))?.first?.backgroundJobs == nil,
-               "label removal clears background counts")
-        pi["status"] = ["state": "working", "app": "claude"]
-        pi["labels"] = [label: "v1:2:1"]
-        let claude = try CoreEventReducer(snapshot: ["seq": 1, "terminals": [pi]]).currentRecords().first
-        check(claude?.backgroundJobs == nil && claude?.status == .working, "non-Pi agents ignore leftover background labels")
-    } catch { check(false, "Pi background labels reduce: \(error)") }
+        let claudeBusy = try renderClaude()
+        check(claudeBusy[0].rows[0].status == .working && !SectionView.isQuiet(claudeBusy),
+              "all apps can use named OSC records")
+        claude.removeValue(forKey: "records")
+        claude["labels"] = ["herdr.seen": "1", "overlay.pi-jobs": "v1:2:1"]
+        let claudeIdle = try renderClaude()
+        check(claudeIdle[0].rows[0].status == .idle && SectionView.isQuiet(claudeIdle),
+              "clearing active records restores idle; obsolete labels do not count")
+    } catch { check(false, "OSC background records reduce: \(error)") }
     for bad in [true as Any, -1, 1.5, "1"] {
         do { _ = try CoreEventReducer(snapshot: ["seq": bad, "terminals": []]); check(false, "invalid sequence rejected") }
         catch { check(true, "invalid sequence rejected") }
