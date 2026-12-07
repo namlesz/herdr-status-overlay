@@ -1,21 +1,32 @@
 # Herdr Status Overlay
 
-A native macOS floating panel that shows local and remote Herdr agents in one place. It observes an already-running Herdr core; it does not manage core or agent lifecycles.
+A macOS floating panel for local and remote Herdr agents. The overlay observes an existing Herdr core; it does not start or manage it.
 
 ## Quick start
 
-Requires macOS 13+, Swift Command Line Tools, and Herdr core and GUI. The native app has no third-party package dependencies.
+Requires macOS 13+, Swift Command Line Tools, and Herdr core and GUI. Start Herdr first, then run:
 
 ```sh
 swift build -c release
 bin/open-overlay
 ```
 
-## Guides
+If needed, set `HERDR_OVERLAY_SOCKET_PATH` to an existing core socket. To move panel settings and logs, set `HERDR_OVERLAY_STATE_DIR`; otherwise they live under `$XDG_STATE_HOME/herdr-status-overlay` or `~/Library/Application Support/HerdrStatusOverlay`.
 
-- [Launch, configuration, local state and login autostart](docs/LAUNCH.md)
-- [Panel behavior, completion indicators and Auto-hide](docs/PANEL.md)
-- [Optional Pi background-job reporting](docs/PI.md)
-- [Architecture and runtime contracts](docs/ARCHITECTURE.md)
-- [Development workflow](docs/DEVELOPMENT.md) and [test selection](docs/TESTING.md)
-- [Mascot art and asset regeneration](Art/dog/README.md)
+For optional login autostart, run `bin/install-autostart` after the release build. To remove it, run `bin/uninstall-autostart`.
+
+## Optional Pi integration
+
+In a Herdr-managed terminal on each machine that runs Pi, enable background-job reporting for `pi-background`:
+
+```sh
+pi -e /absolute/path/to/herdr-status-overlay/integrations/pi-background-overlay.mjs
+```
+
+`pi-subagents` already reports its own jobs. A job that cannot be confirmed from Pi history stops displaying after about 30 minutes.
+
+## Local checks and art
+
+Run `sh scripts/check-overlay.sh` (requires Node.js for the Pi check).
+
+Regenerate mascot frames with `swift scripts/prepare-dog-assets.swift`. Use the approved references in [`Art/dog`](Art/dog), and review `.build/dog-contact-sheet.png` on both backgrounds after art changes.

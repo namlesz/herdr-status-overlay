@@ -49,7 +49,10 @@ private final class EventSourceFixture {
     /// a message that lands while the source is between its silence check and its read.
     func armHeartbeatDuringHealthCheck(atSeconds secondsValue: Double) { lock.lock(); armedHealthHeartbeat = seconds(secondsValue); lock.unlock() }
     func subscriptions() -> Int { lock.lock(); defer { lock.unlock() }; return subscriptionCount }
-    func usedTerminalList() -> Bool { lock.lock(); defer { lock.unlock() }; return methods.contains("terminal.list") }
+    func usedOnlyObserverMethods() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return Set(methods) == ["hello", "server.status", "events.subscribe", "machine.list"]
+    }
 
     func disconnectEvents() {
         lock.lock(); defer { lock.unlock() }
@@ -175,7 +178,7 @@ func checkCoreEventSource() {
     fixture.armHeartbeatDuringHealthCheck(atSeconds: 226.1)
     fixture.setTime(225)
     waitFor("heartbeat crossing the silence deadline during a health check fails the stream", { view().stale && view().problem == .failed(.timeout) })
-    check(!fixture.usedTerminalList(), "active event source never polls terminal.list")
+    check(fixture.usedOnlyObserverMethods(), "active event source uses only passive subscription and health RPCs")
     let start = Date()
     source.stop()
     check(source.drain(timeout: 1) && Date().timeIntervalSince(start) < 1, "stop interrupts read and drains source promptly")

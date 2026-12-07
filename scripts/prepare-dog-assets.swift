@@ -1,9 +1,13 @@
 // Cuts the green-screen dog sheets in Art/dog into transparent mascot frames.
-// Usage, from the repository root: swift scripts/prepare-dog-assets.swift
+// Usage, from the repository root: swift scripts/prepare-dog-assets.swift [--check]
 import CoreGraphics
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
+
+let arguments = Array(CommandLine.arguments.dropFirst())
+let checking = arguments == ["--check"]
+if !arguments.isEmpty && !checking { fail("usage: swift scripts/prepare-dog-assets.swift [--check]") }
 
 let cell = 512
 let canvas = 512
@@ -121,7 +125,6 @@ let unions = keyed.map { frames in frames.dropFirst().reduce(into: frames[0].box
 let largest = unions.map { max($0.width, $0.height) }.max()!
 let scale = Double(canvas - padding * 2) / Double(largest)
 
-try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
 var frames: [(name: String, image: CGImage)] = []
 for (index, group) in groups.enumerated() {
     let union = unions[index]
@@ -134,7 +137,6 @@ for (index, group) in groups.enumerated() {
         target.draw(image(keyedCell.pixels, width: cell, height: cell),
                     in: CGRect(x: originX, y: originY, width: drawnWidth, height: drawnWidth))
         let result = target.makeImage()!
-        write(result, to: output.appendingPathComponent(frame.name + ".png"))
         frames.append((frame.name, result))
     }
 }
@@ -154,7 +156,6 @@ for (index, group) in pairGroups.enumerated() {
         target.draw(image(keyedCell.pixels, width: cell, height: cell),
                     in: CGRect(x: originX, y: originY, width: drawnWidth, height: drawnWidth))
         let result = target.makeImage()!
-        write(result, to: output.appendingPathComponent(frame.name + ".png"))
         frames.append((frame.name, result))
     }
 }
@@ -178,7 +179,6 @@ for scene in stairsLandmarks {
             width: Double(cell) * scaleX, height: Double(cell) * scaleY))
         let name = "stairs-\(scene.direction)-\(index)"
         let result = target.makeImage()!
-        write(result, to: output.appendingPathComponent(name + ".png"))
         frames.append((name, result))
     }
 }
@@ -197,8 +197,28 @@ for (name, frame) in frames {
         }
     }
     let ok = frame.alphaInfo != .none && perimeter == 0 && green == 0 && opaque > 0
-    print("\(ok ? "ok  " : "FAIL") \(name).png \(canvas)×\(canvas) opaque=\(opaque) perimeter=\(perimeter) green=\(green)")
+    if !checking || !ok {
+        print("\(ok ? "ok  " : "FAIL") \(name).png \(canvas)×\(canvas) opaque=\(opaque) perimeter=\(perimeter) green=\(green)")
+    }
     if !ok { exit(1) }
+}
+
+if !checking { try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true) }
+for (name, frame) in frames {
+    let url = output.appendingPathComponent(name + ".png")
+    if checking {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              CGImageSourceGetType(source) as String? == UTType.png.identifier,
+              let bundled = CGImageSourceCreateImageAtIndex(source, 0, nil),
+              bundled.width == frame.width, bundled.height == frame.height,
+              rgba(bundled) == rgba(frame) else { fail("missing or changed dog asset: \(url.lastPathComponent)") }
+    } else {
+        write(frame, to: url)
+    }
+}
+if checking {
+    print("\(frames.count) dog assets match.")
+    exit(0)
 }
 
 // Review sheet: every frame on a dark and on a light background, to expose fringes.

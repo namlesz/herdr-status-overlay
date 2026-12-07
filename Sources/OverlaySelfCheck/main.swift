@@ -616,6 +616,10 @@ do {
     let resolvedXDG = try OverlayStateDirectory.resolve(home: home.path, xdgStateHome: xdg.path)
     check(resolvedXDG.path == xdg.appendingPathComponent("herdr-status-overlay").path, "respects XDG state home")
     let custom = home.appendingPathComponent("custom")
+    let saved = Data("saved-standalone-settings".utf8)
+    try saved.write(to: copied)
+    _ = try OverlayStateDirectory.resolve(home: home.path, xdgStateHome: nil)
+    check((try? Data(contentsOf: copied)) == saved, "migration preserves existing standalone preferences")
     let resolvedCustom = try OverlayStateDirectory.resolve(home: home.path, xdgStateHome: nil, override: custom.path)
     check(resolvedCustom.path == custom.path && (try? Data(contentsOf: custom.appendingPathComponent("panel.json"))) == original,
           "explicit state directory also migrates legacy preferences")
