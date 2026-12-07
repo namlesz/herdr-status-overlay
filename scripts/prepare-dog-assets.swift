@@ -140,6 +140,28 @@ for (index, group) in groups.enumerated() {
         frames.append((frame.name, result))
     }
 }
+// Register the in-betweens against the original cycle, without shifting any old frame.
+let additions = [
+    ("run-inbetweens-sheet", (0..<4).map { ("run-mid-\($0)", $0 % 2, $0 / 2) }),
+    ("petting-sheet", [("pet-0", 0, 0), ("pet-1", 1, 0)]),
+    ("reaction-poses-sheet", [("pointing", 1, 0)]),
+    ("reaction-poses-sheet", [("sleepy-peek", 0, 1)]),
+    ("ball-sheet", [("holding-ball", 1, 0)]),
+]
+for (sheet, cells) in additions {
+    let source = rgba(load(sheet))
+    let keyed = cells.map { key(source, column: $0.1, row: $0.2) }
+    let union = sheet == "run-inbetweens-sheet" ? unions[0]
+        : keyed.dropFirst().reduce(into: keyed[0].box) { $0.add($1.box) }
+    for (cellInfo, keyedCell) in zip(cells, keyed) {
+        let target = context(width: canvas, height: canvas)
+        target.draw(image(keyedCell.pixels, width: cell, height: cell), in: CGRect(
+            x: Double(canvas) / 2 - (Double(union.minX) + Double(union.width) / 2) * scale,
+            y: Double(padding) - Double(cell - 1 - union.maxY) * scale,
+            width: Double(cell) * scale, height: Double(cell) * scale))
+        frames.append((cellInfo.0, target.makeImage()!))
+    }
+}
 // Pair scenes use their own shared scale; the legacy frame scale above stays byte-for-byte stable.
 let pairLoaded = Dictionary(uniqueKeysWithValues: Set(pairGroups.map(\.sheet)).map { ($0, rgba(load($0))) })
 let pairKeyed = pairGroups.map { group in group.frames.map { key(pairLoaded[group.sheet]!, column: $0.column, row: $0.row) } }

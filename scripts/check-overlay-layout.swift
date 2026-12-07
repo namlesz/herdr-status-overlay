@@ -54,6 +54,8 @@ struct OverlayLayoutCheck {
         let scroll = children.first { $0.label == "scroll" }!.value as! NSScrollView
         let root = panel.contentView!
         let dog = children.first { $0.label == "dog" }!.value as! NSView
+        require(dog.isAccessibilityElement() && dog.accessibilityRole() == .button && dog.accessibilityPerformPress() && !panel.isKeyWindow,
+                "the mascot exposes a VoiceOver pet action without making the panel key")
         func dogFrame() -> NSRect {
             root.layoutSubtreeIfNeeded()
             return panel.convertToScreen(dog.convert(dog.bounds, to: nil))

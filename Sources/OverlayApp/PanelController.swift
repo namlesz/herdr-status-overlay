@@ -57,6 +57,45 @@ private final class DogView: NSView {
     private var lift: CGFloat = 0
 
     private var sleepPhases: [Double] = []
+    var onPet: (() -> Void)?
+    var onHoverChange: ((Bool) -> Void)?
+    var onHoverMove: (() -> Void)?
+    var listCue: String? { didSet { if listCue != oldValue { needsDisplay = true } } }
+    private var press: NSEvent?
+
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) { press = event }
+    override func mouseDragged(with event: NSEvent) {
+        guard let start = press else { return }
+        let dx = event.locationInWindow.x - start.locationInWindow.x
+        let dy = event.locationInWindow.y - start.locationInWindow.y
+        guard dx * dx + dy * dy >= 16 else { return }
+        press = nil
+        window?.performDrag(with: start)
+    }
+    override func mouseUp(with event: NSEvent) {
+        guard press != nil else { return }
+        press = nil
+        if bounds.contains(convert(event.locationInWindow, from: nil)) { onPet?() }
+    }
+    override func accessibilityPerformPress() -> Bool {
+        guard let onPet else { return false }
+        onPet()
+        return true
+    }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas { removeTrackingArea(area) }
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: self))
+    }
+    override func mouseEntered(with event: NSEvent) { onHoverChange?(true) }
+    override func mouseMoved(with event: NSEvent) { onHoverMove?() }
+    override func mouseExited(with event: NSEvent) { onHoverChange?(false) }
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil { press = nil; onHoverChange?(false) }
+        super.viewWillMove(toWindow: newWindow)
+    }
     var stairs: AutoHideStairs? { didSet { needsDisplay = true } }
     var stairsProgress: CGFloat = 0 { didSet { needsDisplay = true } }
 
@@ -81,6 +120,14 @@ private final class DogView: NSView {
         }
         // Inset so the highest hop (5 pt) still fits inside the view.
         DogArt.frames[art]?.draw(in: NSRect(x: 3, y: 1 + lift, width: Self.side - 6, height: Self.side - 6))
+        if let listCue {
+            let shadow = NSShadow()
+            shadow.shadowColor = NSColor.black
+            shadow.shadowBlurRadius = 3
+            (listCue as NSString).draw(at: NSPoint(x: 2, y: listCue == "↑" ? 70 : 2), withAttributes: [
+                .font: NSFont.systemFont(ofSize: 20, weight: .bold), .foregroundColor: NSColor.white, .shadow: shadow,
+            ])
+        }
         for phase in sleepPhases {
             let p = CGFloat(phase)
             let text = p < 0.6 ? "z" : "Z"
@@ -177,6 +224,7 @@ private func trackPointingHand(_ view: NSView) {
 private final class ClickableRow: NSStackView {
     private(set) var hovered = false
     var onClick: (() -> Void)?
+    var onHover: (() -> Void)?
 
     override var mouseDownCanMoveWindow: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -198,6 +246,7 @@ private final class ClickableRow: NSStackView {
         hovered = true
         NSCursor.pointingHand.set()
         showHighlight(true)
+        onHover?()
     }
     override func mouseExited(with event: NSEvent) {
         hovered = false
@@ -284,6 +333,11 @@ final class PanelController: NSObject, NSWindowDelegate {
     private var workActivity = MascotActivity.allCases.randomElement()!
     private var pairAnimation = MascotPairAnimation()
     private var flipStartedAt: TimeInterval?
+    private var dogHoverTimer: Timer?
+    private var reactionTimer: Timer?
+    private var reaction: (kind: MascotReaction, startedAt: TimeInterval)?
+    private var lastGlanceAt = -Double.infinity
+    private var inBetween = false
     private var mascotCornerConstraints: [NSLayoutConstraint] = []
     private var scrollBottom: NSLayoutConstraint!
     private var scrollTop: NSLayoutConstraint!
@@ -317,6 +371,8 @@ final class PanelController: NSObject, NSWindowDelegate {
     }
 
     deinit {
+        dogHoverTimer?.invalidate()
+        reactionTimer?.invalidate()
         hoverTimer?.invalidate()
         idleHideTimer?.invalidate()
         stairsTimer?.invalidate()
@@ -509,6 +565,9 @@ final class PanelController: NSObject, NSWindowDelegate {
             if canAnimate && wasIdleHidden { startStairs(.returning) }
             panel.orderFrontRegardless()
         } else {
+            dogHoverTimer?.invalidate()
+            reactionTimer?.invalidate()
+            reaction = nil
             panel.orderOut(nil)
         }
         updateHoverMonitoring()
@@ -545,7 +604,17 @@ final class PanelController: NSObject, NSWindowDelegate {
     // MARK: Panel setup
 
     private func configurePanel() {
-        dog.setAccessibilityLabel("Dog status mascot")
+        dog.setAccessibilityElement(true)
+        dog.setAccessibilityRole(.button)
+        dog.setAccessibilityLabel("Pet status dog")
+        dog.toolTip = "Click to pet; drag to move the overlay."
+        dog.onPet = { [weak self] in self?.react(.pet) }
+        dog.onHoverChange = { [weak self] inside in self?.dogHoverChanged(inside) }
+        dog.onHoverMove = { [weak self] in
+            guard let self, self.dogHoverTimer?.isValid == true else { return }
+            self.dogHoverChanged(true)
+        }
+        panel.acceptsMouseMovedEvents = true
         dog.translatesAutoresizingMaskIntoConstraints = false
         dogWidthConstraint = dog.widthAnchor.constraint(equalToConstant: mascotSide)
         dogHeightConstraint = dog.heightAnchor.constraint(equalToConstant: mascotSide)
@@ -650,10 +719,44 @@ final class PanelController: NSObject, NSWindowDelegate {
         NSLayoutConstraint.activate(mascotCornerConstraints)
     }
 
+    private func dogHoverChanged(_ inside: Bool) {
+        dogHoverTimer?.invalidate()
+        guard inside else { return }
+        dogHoverTimer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: false) { [weak self] _ in
+            guard let self, self.dog.window === self.panel, NSEvent.pressedMouseButtons == 0 else { return }
+            let location = self.panel.convertPoint(fromScreen: NSEvent.mouseLocation)
+            if self.dog.bounds.contains(self.dog.convert(location, from: nil)) { self.react(.curious) }
+        }
+    }
+
+    func herdrDidReturn() { react(mood == .blocked ? .blockedHint : .greeting) }
+
+    private func react(_ kind: MascotReaction) {
+        guard panel.isVisible, dog.stairs == nil, let mood else { return }
+        if kind == .blockedHint {
+            guard mood == .blocked else { return }
+        } else {
+            guard kind.frame(for: mood, elapsed: 0, reduceMotion: true) != nil else { return }
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        if kind == .curious || kind == .lookingAtList {
+            guard now - lastGlanceAt >= 1.5, reaction == nil, flipStartedAt == nil else { return }
+            lastGlanceAt = now
+        }
+        guard reaction?.kind != kind else { return }
+        flipStartedAt = nil
+        reaction = (kind, now)
+        reactionTimer?.invalidate()
+        reactionTimer = Timer.scheduledTimer(withTimeInterval: kind.duration, repeats: false) { [weak self] _ in
+            self?.reaction = nil
+            self?.updateDogMood()
+        }
+        updateDogMood()
+    }
     @objc private func activeSpaceChanged() {
         updateHover()
         updateDogMood()
-        guard panel.isVisible, flipStartedAt == nil, let mood,
+        guard panel.isVisible, flipStartedAt == nil, reaction == nil, let mood,
               MascotAnimation.flipFrame(for: mood, elapsed: 0,
                   reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) != nil else { return }
         flipStartedAt = ProcessInfo.processInfo.systemUptime
@@ -669,7 +772,8 @@ final class PanelController: NSObject, NSWindowDelegate {
             self.mood = mood
             tick = 0
             if mood == .working { workActivity = MascotActivity.allCases.randomElement()! }
-            dog.setAccessibilityLabel("Dog: \(mood)")
+            inBetween = false
+            dog.setAccessibilityValue(mood == .waitingForRead ? "Unread result" : String(describing: mood))
         }
         if mood == .blocked || mood == .unavailable {
             pairAnimation.interrupt()
@@ -688,11 +792,16 @@ final class PanelController: NSObject, NSWindowDelegate {
                 self?.updateDogMood()
             }
         }
-        let animate = MascotAnimation.isAnimated(for: mood,
-                          reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
-        if panel.isVisible && (animate || pairAnimation.needsTicks || flipStartedAt != nil) {
-            guard animationTimer == nil else { return }
-            animationTimer = Timer.scheduledTimer(withTimeInterval: MascotAnimation.tickInterval,
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let animate = MascotAnimation.isAnimated(for: mood, reduceMotion: reduceMotion)
+        let animateReaction = !reduceMotion && (reaction?.kind == .greeting || reaction?.kind == .pet)
+        if panel.isVisible && (animate || animateReaction || pairAnimation.needsTicks || flipStartedAt != nil) {
+            let interpolateRun = animate && mood == .working && workActivity == .running
+            let interval = interpolateRun ? MascotAnimation.tickInterval / 2 : MascotAnimation.tickInterval
+            guard animationTimer?.timeInterval != interval else { return }
+            animationTimer?.invalidate()
+            inBetween = false
+            animationTimer = Timer.scheduledTimer(withTimeInterval: interval,
                                                   repeats: true) { [weak self] _ in
                 guard let self else { return }
                 let wasFlipping = self.flipStartedAt != nil
@@ -706,13 +815,21 @@ final class PanelController: NSObject, NSWindowDelegate {
                     flipVisible = false
                 }
                 let pairSceneVisible = self.mood == .pairWorking || self.pairAnimation.isExiting
-                self.pairAnimation.tick(visible: pairSceneVisible && !flipVisible)
-                if let mood = self.mood, MascotAnimation.isAnimated(for: mood,
-                    reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) {
+                self.inBetween = interpolateRun && !self.inBetween
+                if !self.inBetween {
+                    self.pairAnimation.tick(visible: pairSceneVisible && !flipVisible && self.reaction == nil)
+                }
+                if !self.inBetween, let mood = self.mood, MascotAnimation.isAnimated(for: mood,
+                    reduceMotion: reduceMotion) {
                     self.tick += 1
                     if mood == .working && self.tick >= self.workActivity.durationTicks {
+                        let wasRunning = self.workActivity == .running
                         self.workActivity = self.workActivity.randomSuccessor()
                         self.tick = 0
+                        if wasRunning != (self.workActivity == .running) {
+                            self.updateDogMood()
+                            return
+                        }
                     }
                 }
                 self.showDogFrame()
@@ -728,6 +845,21 @@ final class PanelController: NSObject, NSWindowDelegate {
     private func showDogFrame() {
         guard let mood else { return }
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        var listCue: String?
+        defer { dog.listCue = listCue }
+        if let reaction, panel.isVisible {
+            let elapsed = ProcessInfo.processInfo.systemUptime - reaction.startedAt
+            if reaction.kind == .blockedHint, mood == .blocked, elapsed < reaction.kind.duration {
+                listCue = state.direction.extendsUp ? "↑" : "↓"
+            }
+            if let frame = reaction.kind.frame(for: mood, elapsed: elapsed, reduceMotion: reduceMotion) {
+                if reaction.kind == .lookingAtList {
+                    listCue = state.direction.extendsUp ? "↑" : "↓"
+                }
+                dog.show(frame, lift: 0, sleepPhases: [])
+                return
+            }
+        }
         if let startedAt = flipStartedAt, panel.isVisible,
            let frame = MascotAnimation.flipFrame(for: mood,
                elapsed: ProcessInfo.processInfo.systemUptime - startedAt, reduceMotion: reduceMotion) {
@@ -740,7 +872,7 @@ final class PanelController: NSObject, NSWindowDelegate {
             dog.show(frame, lift: 0, sleepPhases: [])
             return
         }
-        dog.show(MascotAnimation.frame(for: mood, tick: tick, reduceMotion: reduceMotion, activity: workActivity),
+        dog.show(MascotAnimation.frame(for: mood, tick: tick, reduceMotion: reduceMotion, activity: workActivity, inBetween: inBetween),
                    lift: CGFloat(MascotAnimation.lift(for: mood, tick: tick, reduceMotion: reduceMotion)),
                    sleepPhases: mood == .sleeping ? MascotAnimation.sleepPhases(tick: tick, reduceMotion: reduceMotion) : [])
     }
@@ -987,6 +1119,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         let details = ClickableRow(views: [line])
         details.toolTip = "\(row.label) · \(row.place ?? "—") — \(statusName(row.status)). Click to open."
         details.onClick = { [weak self] in self?.onSelect?(row) }
+        details.onHover = { [weak self] in self?.react(.lookingAtList) }
         details.orientation = .vertical
         details.alignment = .leading
         details.spacing = 2

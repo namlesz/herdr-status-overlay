@@ -4,6 +4,7 @@ import OverlayCore
 final class AppController: NSObject, NSApplicationDelegate {
 
     private static let terminalBundleID = "dev.herdr.app"
+    private var herdrPresence: HerdrPresence?
     private let source = SourceConfig.local
     private let model: OverlayModel
     private let eventSource: CoreEventSource
@@ -44,6 +45,11 @@ final class AppController: NSObject, NSApplicationDelegate {
         panel.render(model.snapshot())
         panel.restoreVisibility()
         installStatusItem()
+        let workspace = NSWorkspace.shared
+        herdrPresence = HerdrPresence(frontmost: workspace.frontmostApplication?.bundleIdentifier == Self.terminalBundleID,
+                                      now: ProcessInfo.processInfo.systemUptime)
+        workspace.notificationCenter.addObserver(self, selector: #selector(frontmostAppChanged(_:)),
+                                                  name: NSWorkspace.didActivateApplicationNotification, object: nil)
 
         // Freshness and retention advance with time even when no read finishes.
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [model] _ in model.tick() }
@@ -55,6 +61,16 @@ final class AppController: NSObject, NSApplicationDelegate {
         eventSource.start()
     }
 
+    @objc private func frontmostAppChanged(_ notification: Notification) {
+        guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+        let isHerdr = app.bundleIdentifier == Self.terminalBundleID
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.stopping else { return }
+            if self.herdrPresence?.update(frontmost: isHerdr, now: ProcessInfo.processInfo.systemUptime) == true {
+                self.panel.herdrDidReturn()
+            }
+        }
+    }
     func shutdown() {
         guard !stopping else { return }
         stopping = true

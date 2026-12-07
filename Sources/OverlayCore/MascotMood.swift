@@ -1,6 +1,6 @@
 /// Pixel mascot state selected from usable sections, with blocked work taking priority.
 public enum MascotMood: Equatable {
-    case sleeping, working, pairWorking, blocked, unavailable, celebrating
+    case sleeping, working, pairWorking, blocked, unavailable, celebrating, waitingForRead
 
     public static func select(in sections: [SectionView], now: UInt64) -> MascotMood {
         let fresh = sections.filter { !$0.stale }
@@ -13,6 +13,7 @@ public enum MascotMood: Equatable {
         }) { return .celebrating }
         if workingCount >= 2 { return .pairWorking }
         if workingCount > 0 { return .working }
+        if rows.contains(where: { $0.status == .done }) { return .waitingForRead }
         return fresh.isEmpty ? .unavailable : .sleeping
     }
 
@@ -44,6 +45,8 @@ public enum MascotFrame: String, CaseIterable {
     case flip0 = "flip-0", flip1 = "flip-1", flip2 = "flip-2", flip3 = "flip-3"
     case blocked, blocked1 = "blocked-1", blocked2 = "blocked-2", blocked3 = "blocked-3"
     case sleeping, celebrating, unavailable, standing
+    case runMid0 = "run-mid-0", runMid1 = "run-mid-1", runMid2 = "run-mid-2", runMid3 = "run-mid-3"
+    case pet0 = "pet-0", pet1 = "pet-1", pointing, sleepyPeek = "sleepy-peek", holdingBall = "holding-ball"
 
     public var resourceName: String { rawValue }
 }
@@ -177,17 +180,21 @@ public enum MascotAnimation {
 
     /// Static poses need no animation ticks; hover and celebration expiry are separate concerns.
     public static func isAnimated(for mood: MascotMood, reduceMotion: Bool) -> Bool {
-        !reduceMotion && mood != .unavailable
+        !reduceMotion && mood != .unavailable && mood != .waitingForRead
     }
 
     public static func frame(for mood: MascotMood, tick: Int, reduceMotion: Bool,
-                             activity: MascotActivity = .running) -> MascotFrame {
+                             activity: MascotActivity = .running, inBetween: Bool = false) -> MascotFrame {
         switch mood {
         case .working, .pairWorking:
             guard !reduceMotion else { return .standing }
             let phase = positive(tick, activity.durationTicks)
+            if activity == .running && inBetween {
+                return [MascotFrame.runMid0, .runMid1, .runMid2, .runMid3][phase % 4]
+            }
             return activity.frames[phase / (activity == .running ? 1 : 2) % 4]
         case .sleeping: return .sleeping
+        case .waitingForRead: return .holdingBall
         case .blocked: return reduceMotion ? .blocked : stop[positive(tick, 16) / 4]
         case .celebrating: return .celebrating
         case .unavailable: return .unavailable
@@ -206,7 +213,7 @@ public enum MascotAnimation {
         switch mood {
         case .sleeping: return positive(tick, 24) < 12 ? 1 : 0
         case .celebrating: return [0, 3, 5, 3][positive(tick, 4)]
-        case .working, .pairWorking, .blocked, .unavailable: return 0
+        case .working, .pairWorking, .blocked, .unavailable, .waitingForRead: return 0
         }
     }
 

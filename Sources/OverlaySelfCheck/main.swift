@@ -120,7 +120,12 @@ do {
     check(MascotMood.select(in: moodViews, now: seconds(3)) == .blocked, "blocked takes priority over celebration")
     moodViews = moodSnapshot([agent("w1:p1", "done")], at: 4)
     check(MascotMood.select(in: moodViews, now: seconds(4)) == .celebrating, "fresh done transition selects celebration")
-    check(MascotMood.select(in: moodViews, now: seconds(7)) == .sleeping, "celebration expires after three seconds")
+    check(MascotMood.select(in: moodViews, now: seconds(7)) == .waitingForRead,
+          "the ball replaces celebration until Herdr acknowledges the result")
+    var seen = agent("w1:p1", "done", seq: 3)
+    seen["labels"] = ["herdr.seen": "3"]
+    moodViews = moodSnapshot([seen], at: 7)
+    check(MascotMood.select(in: moodViews, now: seconds(7)) == .sleeping, "a read receipt puts the ball away")
     moodViews = moodSnapshot([agent("w1:p1", "working"), agent("w1:p2", "working")], at: 8)
     check(MascotMood.select(in: moodViews, now: seconds(8)) == .pairWorking, "two fresh working agents select pair scenes")
     moodViews = moodSnapshot([agent("w1:p1", "working"), agent("w1:p2", "working"), agent("w1:p3", "done")], at: 8)
@@ -234,6 +239,35 @@ do {
                   "work activity never changes STOP")
         }
     }
+    let runCycle: [MascotFrame] = [.run0, .runMid0, .run1, .runMid1, .run2, .runMid2, .run3, .runMid3]
+    check((0..<16).map { MascotAnimation.frame(for: .working, tick: $0 / 2, reduceMotion: false,
+                                              inBetween: !$0.isMultiple(of: 2)) } == runCycle + runCycle,
+          "the 16 fps gallop interleaves four fresh frames without changing its cycle length")
+    check(MascotAnimation.frame(for: .working, tick: 0, reduceMotion: true, inBetween: true) == .standing,
+          "Reduce Motion suppresses gallop in-betweens")
+    check(MascotAnimation.frame(for: .waitingForRead, tick: 0, reduceMotion: true) == .holdingBall,
+          "the unread signal is static and accessible")
+
+    let pet = MascotReaction.pet
+    check(pet.frame(for: .working, elapsed: 0.2, reduceMotion: false) == .pet1 &&
+          pet.frame(for: .working, elapsed: 0.2, reduceMotion: true) == .pet0,
+          "a pet wags its tail or holds a still pose in Reduce Motion")
+    check(pet.frame(for: .sleeping, elapsed: 0.2, reduceMotion: false) == .sleepyPeek,
+          "a sleeping dog peeks instead of leaping up")
+    check(pet.frame(for: .working, elapsed: pet.duration, reduceMotion: false) == nil,
+          "petting expires without changing the underlying mood")
+    for reaction in [MascotReaction.curious, .lookingAtList, .pet, .greeting, .blockedHint] {
+        check(reaction.frame(for: .blocked, elapsed: 0, reduceMotion: false) == nil,
+              "nothing replaces immediate STOP art")
+    }
+    var presence = HerdrPresence(frontmost: true, now: 0)
+    check(!presence.update(frontmost: true, now: 100), "no greeting on repeated Herdr activation")
+    check(!presence.update(frontmost: false, now: 102), "no greeting when leaving Herdr")
+    check(!presence.update(frontmost: true, now: 110), "no greeting for a quick app switch")
+    check(!presence.update(frontmost: false, now: 120) && !presence.update(frontmost: false, now: 170),
+          "switching between other apps does not reset time away")
+    check(presence.update(frontmost: true, now: 180), "one minute away triggers one greeting")
+    check(!presence.update(frontmost: true, now: 181), "the greeting is consumed by the first activation")
     let flipFrames: [MascotFrame] = [.flip0, .flip1, .flip2, .flip3]
     for mood in [MascotMood.sleeping, .working, .pairWorking, .unavailable, .celebrating] {
         check((0..<8).map {

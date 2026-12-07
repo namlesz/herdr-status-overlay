@@ -25,6 +25,12 @@ pi -e /absolute/path/to/herdr-status-overlay/integrations/pi-background-overlay.
 
 `pi-subagents` already reports its own jobs. A job that cannot be confirmed from Pi history stops displaying after about 30 minutes.
 
+## Mascot interactions
+
+Pause the pointer over the dog for a curious look, or click to pet it. You can still drag the dog to move the panel. Hover an agent row and the dog will look toward the list. After at least a minute away from Herdr, it greets you on return if the overlay is visible; if an agent is blocked, it points toward the list without hiding the STOP sign.
+
+When no agents are working or blocked, the dog holds a blue ball while Herdr reports any unread result. The overlay uses pointer events inside its own panel and whether Herdr is frontmost. It does not read the screen or keyboard. With Reduce Motion on, reactions use still poses.
+
 ## Local checks and art
 
 Run `sh scripts/check-overlay.sh` (requires Node.js for the Pi check).
