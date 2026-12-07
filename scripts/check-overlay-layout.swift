@@ -283,9 +283,15 @@ struct OverlayLayoutCheck {
                 }
             }
         }
-        let visible = panel.screen!.visibleFrame
-        panel.setFrameOrigin(NSPoint(x: visible.midX - 210, y: visible.midY - 100))
-        controller.windowDidMove(Notification(name: NSWindow.didMoveNotification, object: panel))
+        func centerMascot() {
+            let visible = panel.screen!.visibleFrame
+            let mascot = dogFrame()
+            let origin = panel.frame.origin
+            panel.setFrameOrigin(NSPoint(x: (origin.x + visible.midX - mascot.midX).rounded(),
+                                         y: (origin.y + visible.midY - mascot.midY).rounded()))
+            controller.windowDidMove(Notification(name: NSWindow.didMoveNotification, object: panel))
+        }
+        centerMascot()
         var widths: [CGFloat] = []
         for statuses in [["working"], ["working", "blocked"], ["working", "blocked", "done"], ["working"]] {
             let agents = statuses.enumerated().map { ["address": "s\($0.offset)", "state": "live", "reported": true, "status": ["state": $0.element]] as [String: Any] }
@@ -302,12 +308,12 @@ struct OverlayLayoutCheck {
                 "badge grows and shrinks for one/two/three counters: \(widths)")
         for autoHide in [true, false] {
             controller.setAutoHide(autoHide)
-            panel.setFrameOrigin(NSPoint(x: visible.midX - 210, y: visible.midY - 100))
-            controller.windowDidMove(Notification(name: NSWindow.didMoveNotification, object: panel))
+            centerMascot()
             let before = dogFrame()
             for direction in PanelDirection.allCases {
                 controller.setDirection(direction)
-                require(dogFrame() == before, "direction changes keep mascot fixed away from screen edges")
+                let after = dogFrame()
+                require(after == before, "direction changes keep mascot fixed away from screen edges: autoHide=\(autoHide), direction=\(direction), before=\(before), after=\(after), screen=\(panel.screen!.visibleFrame)")
                 if autoHide {
                     let counters = badge(in: controller)!
                     let badgeFrame = panel.convertToScreen(counters.convert(counters.bounds, to: nil))
@@ -340,8 +346,7 @@ struct OverlayLayoutCheck {
         controller.setAutoHide(true)
         for direction in PanelDirection.allCases {
             controller.setDirection(direction)
-            panel.setFrameOrigin(NSPoint(x: visible.midX - 210, y: visible.midY - 100))
-            controller.windowDidMove(Notification(name: NSWindow.didMoveNotification, object: panel))
+            centerMascot()
             let before = dogFrame()
             for status in ["idle", "working", "idle"] {
                 let data = try JSONSerialization.data(withJSONObject: [
