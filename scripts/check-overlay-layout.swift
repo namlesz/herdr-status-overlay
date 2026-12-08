@@ -445,7 +445,15 @@ struct OverlayLayoutCheck {
         require(mood == .celebrating, "equal counters must still deliver new completion events to the mascot")
         controller.setAutoHide(false)
         require(containsText("Latest activity", in: root), "expansion must show the latest cached row data")
+        root.layoutSubtreeIfNeeded()
+        let listCenter = NSPoint(x: scroll.bounds.midX, y: scroll.bounds.midY)
+        let dogCenter = NSPoint(x: dog.bounds.midX, y: dog.bounds.midY)
+        require(controller.expandedListContains(scroll.convert(listCenter, to: nil)), "the expanded list is a hover target")
+        require(!controller.expandedListContains(dog.convert(dogCenter, to: nil)), "the mascot is not a list hover target")
         controller.perform(NSSelectorFromString("toggleMinimized"))
+        root.layoutSubtreeIfNeeded()
+        let compactCenter = NSPoint(x: scroll.bounds.midX, y: scroll.bounds.midY)
+        require(!controller.expandedListContains(scroll.convert(compactCenter, to: nil)), "the compact summary is not a list hover target")
         let compactCard = scroll.documentView!.subviews[0].subviews[0]
         try renderCompact(title: "Manual latest activity")
         require(scroll.documentView!.subviews[0].subviews[0] === compactCard,

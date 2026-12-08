@@ -10,13 +10,15 @@ private final class FlippedView: NSView {
 
 private final class HoverTrackingView: NSView {
     var onHoverChange: (() -> Void)?
+    var onHoverMove: (() -> Void)?
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         for area in trackingAreas { removeTrackingArea(area) }
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: self))
     }
     override func mouseEntered(with event: NSEvent) { onHoverChange?() }
     override func mouseExited(with event: NSEvent) { onHoverChange?() }
+    override func mouseMoved(with event: NSEvent) { onHoverMove?() }
 }
 /// Illustrated dog frames, decoded once from the bundled PNGs.
 private enum DogArt {
@@ -345,9 +347,9 @@ final class PanelController: NSObject, NSWindowDelegate {
     private var hoverMonitors: [Any] = []
     private var compact: Bool { state.showsCompact(hovered: hover.expanded) }
     private var mood: MascotMood?
-    private var panelHovered = false
+    private var listHovered = false
     private var hoverFrame: MascotFrame? {
-        mood.flatMap { MascotAnimation.hoverFrame(for: $0, pointerInside: panelHovered) }
+        mood.flatMap { MascotAnimation.hoverFrame(for: $0, pointerInside: listHovered) }
     }
     private var tick = 0
     private var workActivity = MascotActivity.allCases.randomElement()!
@@ -452,12 +454,20 @@ final class PanelController: NSObject, NSWindowDelegate {
         panel.isVisible && panel.frame.contains(NSEvent.mouseLocation)
     }
 
-    private func updatePanelHover() {
-        if pointerInsidePanel != panelHovered { updateDogMood() }
+    func expandedListContains(_ pointInWindow: NSPoint) -> Bool {
+        !compact && scroll.bounds.contains(scroll.convert(pointInWindow, from: nil))
+    }
+
+    private var pointerOverExpandedList: Bool {
+        pointerInsidePanel && expandedListContains(panel.convertPoint(fromScreen: NSEvent.mouseLocation))
+    }
+
+    private func updateListHover() {
+        if pointerOverExpandedList != listHovered { updateDogMood() }
     }
 
     private func updateHover() {
-        defer { updatePanelHover() }
+        defer { updateListHover() }
         guard state.autoHide, panel.isVisible else { return }
         let inside = panel.frame.contains(NSEvent.mouseLocation)
             || (hover.expanded && NSEvent.pressedMouseButtons != 0)
@@ -535,7 +545,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     }
 
     private func rebuildContent() {
-        defer { updatePanelHover() }
+        defer { updateListHover() }
         sectionCards.removeAll()
         rowViews.removeAll()
         compactBadge?.removeFromSuperview()
@@ -589,7 +599,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         let visible = state.visible && !sections.isEmpty && !idleHidden
         if !canAnimate || !visible || dog.stairs == .leaving { stopStairs() }
         if visible == panel.isVisible { return }
-        defer { updatePanelHover() }
+        defer { updateListHover() }
         if visible {
             if canAnimate && wasIdleHidden { startStairs(.returning) }
             panel.orderFrontRegardless()
@@ -635,7 +645,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         dog.setAccessibilityElement(true)
         dog.setAccessibilityRole(.button)
         dog.setAccessibilityLabel("Pet status dog")
-        dog.toolTip = "Drag to move the overlay."
+        dog.toolTip = "Click to pet; drag to move the overlay."
         dog.onPet = { [weak self] in self?.react(.pet) }
         panel.acceptsMouseMovedEvents = true
         dog.translatesAutoresizingMaskIntoConstraints = false
@@ -657,6 +667,7 @@ final class PanelController: NSObject, NSWindowDelegate {
 
         let background = HoverTrackingView()
         background.onHoverChange = { [weak self] in self?.updateHover() }
+        background.onHoverMove = { [weak self] in self?.updateListHover() }
         panel.contentView = background
 
         scroll.drawsBackground = false
@@ -749,7 +760,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         if kind == .blockedHint {
             guard mood == .blocked else { return }
         } else {
-            guard !pointerInsidePanel, kind.frame(for: mood, elapsed: 0, reduceMotion: true) != nil else { return }
+            guard !pointerOverExpandedList, kind.frame(for: mood, elapsed: 0, reduceMotion: true) != nil else { return }
         }
         let now = ProcessInfo.processInfo.systemUptime
         guard kind.takesPriority(over: reaction?.kind) else { return }
@@ -766,7 +777,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     @objc private func activeSpaceChanged() {
         updateHover()
         updateDogMood()
-        guard panel.isVisible, !panelHovered, !pairEntryPending, !pairAnimation.needsTicks, mood != .pairWorking,
+        guard panel.isVisible, !listHovered, !pairEntryPending, !pairAnimation.needsTicks, mood != .pairWorking,
               flipStartedAt == nil, reaction == nil, let mood,
               MascotAnimation.flipFrame(for: mood, elapsed: 0,
                   reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) != nil else { return }
@@ -780,7 +791,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         let sections = rendered ?? []
         let selectedMood = MascotMood.select(in: sections, now: now)
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        panelHovered = pointerInsidePanel
+        listHovered = pointerOverExpandedList
         pairEntryPending = selectedMood == .pairWorking && self.mood == .working && panel.isVisible
             && !reduceMotion && (inBetween || !tick.isMultiple(of: workActivity.cycleTicks))
         let mood: MascotMood = pairEntryPending ? .working : selectedMood
@@ -1229,7 +1240,7 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     private func updateCompactBadgeSpinner() {
         guard let arc = compactBadgeSpinner else { return }
-        if panelHovered || mood == .blocked || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        if mood == .blocked || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             arc.removeAnimation(forKey: "spin")
         } else if arc.animation(forKey: "spin") == nil {
             let spin = CABasicAnimation(keyPath: "transform.rotation.z")
@@ -1383,7 +1394,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     }
 
     func windowDidMove(_ notification: Notification) {
-        defer { updatePanelHover() }
+        defer { updateListHover() }
         guard !adjustingFrame else { return }
         if let screen = currentScreen, updateMascotSize(for: screen.visibleFrame) { rebuildContent() }
         resize()
