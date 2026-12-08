@@ -56,6 +56,7 @@ public enum MascotActivity: CaseIterable {
     case running, sniffing, splashing, digging, tugging, rolling, fetching
 
     public var durationTicks: Int { self == .sniffing ? 16 : 32 }
+    public var cycleTicks: Int { self == .running ? 4 : 8 }
 
     public func randomSuccessor() -> MascotActivity {
         Self.allCases.filter { $0 != self }.randomElement()!
@@ -112,6 +113,7 @@ public struct PairActivityBag {
 public struct MascotPairAnimation {
     private enum State { case solo, entering(Int), playing(PairActivity, Int), exiting(Int), still(PairActivity) }
     private var state: State = .solo
+    private var wantsPair = false
 
     private var bag = PairActivityBag()
 
@@ -127,6 +129,7 @@ public struct MascotPairAnimation {
     }
 
     public mutating func setActive(_ active: Bool, reduceMotion: Bool) {
+        wantsPair = active
         if reduceMotion {
             if active {
                 if case .still = state { return }
@@ -135,25 +138,31 @@ public struct MascotPairAnimation {
             return
         }
         switch (active, state) {
-        case (true, .solo), (true, .exiting): state = .entering(0)
+        case (true, .solo): state = .entering(0)
         case (true, .still): state = .playing(bag.next(), 0)
         // The first entry frame contains only the original dog, so there is no friend to send away yet.
         case (false, .entering(let tick)) where tick < 2: state = .solo
-        case (false, .entering), (false, .playing): state = .exiting(0)
+        case (false, .playing(_, let tick)) where tick.isMultiple(of: 8): state = .exiting(0)
         case (false, .still): state = .solo
         default: break
         }
     }
 
-    public mutating func interrupt() { state = .solo }
+    public mutating func interrupt() { state = .solo; wantsPair = false }
 
     public mutating func tick(visible: Bool = true) {
         guard visible else { return }
         switch state {
-        case .entering(let tick): state = tick + 1 >= 8 ? .playing(bag.next(), 0) : .entering(tick + 1)
+        case .entering(let tick):
+            if tick + 1 < 8 { state = .entering(tick + 1) }
+            else { state = wantsPair ? .playing(bag.next(), 0) : .exiting(0) }
         case .playing(let activity, let tick):
-            state = tick + 1 >= 32 ? .playing(bag.next(), 0) : .playing(activity, tick + 1)
-        case .exiting(let tick): state = tick + 1 >= 8 ? .solo : .exiting(tick + 1)
+            let next = tick + 1
+            if !wantsPair && next.isMultiple(of: 8) { state = .exiting(0) }
+            else { state = next >= 32 ? .playing(bag.next(), 0) : .playing(activity, next) }
+        case .exiting(let tick):
+            if tick + 1 < 8 { state = .exiting(tick + 1) }
+            else { state = wantsPair ? .entering(0) : .solo }
         case .solo, .still: break
         }
     }

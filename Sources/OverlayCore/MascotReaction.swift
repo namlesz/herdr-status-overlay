@@ -1,20 +1,34 @@
 /// Brief gestures, separate from the work status they temporarily decorate.
 public enum MascotReaction: Equatable {
-    case curious, lookingAtList, pet, greeting, blockedHint
+    case curious, pet, greeting, blockedHint
 
     public var duration: Double {
         switch self {
-        case .curious, .lookingAtList: return 0.65
+        case .curious: return 0.65
         case .pet, .greeting: return 0.9
         case .blockedHint: return 1.4
         }
     }
 
-    public func frame(for mood: MascotMood, elapsed: Double, reduceMotion: Bool) -> MascotFrame? {
-        guard elapsed >= 0, elapsed < duration, mood != .blocked, mood != .celebrating else { return nil }
+    public func takesPriority(over current: MascotReaction?) -> Bool {
+        guard let current else { return true }
+        return priority > current.priority
+    }
+
+    private var priority: Int {
         switch self {
-        case .curious: return .unavailable // The existing head-tilt pose.
-        case .lookingAtList: return .pointing
+        case .curious: return 0
+        case .greeting: return 1
+        case .pet: return 2
+        case .blockedHint: return 3
+        }
+    }
+
+    public func frame(for mood: MascotMood, elapsed: Double, reduceMotion: Bool,
+                      pairVisible: Bool = false) -> MascotFrame? {
+        guard !pairVisible, elapsed >= 0, elapsed < duration, mood != .blocked, mood != .celebrating else { return nil }
+        switch self {
+        case .curious: return mood == .sleeping ? .unavailable : nil // The existing head-tilt pose.
         case .pet where mood == .sleeping: return .sleepyPeek
         case .pet, .greeting: return reduceMotion || Int(elapsed / 0.15) % 2 == 0 ? .pet0 : .pet1
         case .blockedHint: return nil // Keep STOP art on screen; the view adds a directional cue.

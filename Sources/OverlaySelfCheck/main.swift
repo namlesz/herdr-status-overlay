@@ -173,9 +173,11 @@ do {
     check(pair.frame(reduceMotion: false) == .pairExit0 && pair.isExiting,
           "falling below two during celebration keeps the pair exit visible")
     pair.setActive(true, reduceMotion: false)
-    check(pair.frame(reduceMotion: false) == .pairEnter0, "rapid reversal replaces exit with a fresh entry")
+    check(pair.frame(reduceMotion: false) == .pairExit0, "renewed activity does not cut off the exit")
+    for _ in 0..<8 { pair.tick() }
+    check(pair.frame(reduceMotion: false) == .pairEnter0, "renewed activity re-enters after the exit finishes")
     pair.interrupt()
-    check(pair.frame(reduceMotion: false) == nil && !pair.needsTicks, "STOP or celebration interrupts stale pair art")
+    check(pair.frame(reduceMotion: false) == nil && !pair.needsTicks, "STOP interrupts any stale pair art immediately")
     pair.setActive(true, reduceMotion: true)
     let stillPair = pair.frame(reduceMotion: true)
     pair.tick()
@@ -187,7 +189,7 @@ do {
     deferredPair.setActive(true, reduceMotion: false)
     for _ in 0..<32 { deferredPair.tick(visible: false) }
     check(deferredPair.frame(reduceMotion: false) == .pairEnter0,
-          "hidden pair entry pauses during celebration or a Space flip")
+          "an offscreen scene does not spend its entry frames")
     for _ in 0..<7 { deferredPair.tick(visible: true) }
     check(deferredPair.frame(reduceMotion: false) == .pairEnter3,
           "pair entry resumes from its first visible frames")
@@ -208,8 +210,22 @@ do {
     appearedPair.tick()
     appearedPair.tick()
     appearedPair.setActive(false, reduceMotion: false)
-    check(appearedPair.frame(reduceMotion: false) == .pairExit0,
-          "cancelling after the friend appears still plays the exit")
+    check(appearedPair.frame(reduceMotion: false) == .pairEnter1,
+          "cancelling after the friend appears lets the entry finish")
+    for _ in 0..<6 { appearedPair.tick() }
+    check(appearedPair.frame(reduceMotion: false) == .pairExit0, "exit follows the completed entry")
+
+    var finishingPair = MascotPairAnimation()
+    finishingPair.setActive(true, reduceMotion: false)
+    for _ in 0..<11 { finishingPair.tick() }
+    let strideFrame = finishingPair.frame(reduceMotion: false)
+    finishingPair.setActive(false, reduceMotion: false)
+    check(finishingPair.frame(reduceMotion: false) == strideFrame && !finishingPair.isExiting,
+          "a stop request preserves the current stride")
+    for _ in 0..<4 { finishingPair.tick() }
+    check(!finishingPair.isExiting, "dogs keep playing until the loop boundary")
+    finishingPair.tick()
+    check(finishingPair.frame(reduceMotion: false) == .pairExit0, "the loop hands off to the exit at its boundary")
 
 
     // Each work sequence retains its duration and speed, but successors are random and distinct.
@@ -249,6 +265,14 @@ do {
           "the unread signal is static and accessible")
 
     let pet = MascotReaction.pet
+    check(pet.takesPriority(over: .greeting) && !MascotReaction.greeting.takesPriority(over: .pet),
+          "direct input wins without replaying a superseded greeting")
+    check(!MascotReaction.curious.takesPriority(over: .pet) &&
+          !MascotReaction.curious.takesPriority(over: .curious), "passive reactions do not interrupt or restart gestures")
+    for reaction in [pet, .greeting, .curious] {
+        check(reaction.frame(for: .pairWorking, elapsed: 0.2, reduceMotion: false, pairVisible: true) == nil,
+              "an interaction never swaps out the pair scene")
+    }
     check(pet.frame(for: .working, elapsed: 0.2, reduceMotion: false) == .pet1 &&
           pet.frame(for: .working, elapsed: 0.2, reduceMotion: true) == .pet0,
           "a pet wags its tail or holds a still pose in Reduce Motion")
@@ -256,7 +280,7 @@ do {
           "a sleeping dog peeks instead of leaping up")
     check(pet.frame(for: .working, elapsed: pet.duration, reduceMotion: false) == nil,
           "petting expires without changing the underlying mood")
-    for reaction in [MascotReaction.curious, .lookingAtList, .pet, .greeting, .blockedHint] {
+    for reaction in [MascotReaction.curious, .pet, .greeting, .blockedHint] {
         check(reaction.frame(for: .blocked, elapsed: 0, reduceMotion: false) == nil,
               "nothing replaces immediate STOP art")
     }

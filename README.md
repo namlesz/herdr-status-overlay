@@ -27,7 +27,9 @@ pi -e /absolute/path/to/herdr-status-overlay/integrations/pi-background-overlay.
 
 ## Mascot interactions
 
-Pause the pointer over the dog for a curious look, or click to pet it. You can still drag the dog to move the panel. Hover an agent row and the dog will look toward the list. After at least a minute away from Herdr, it greets you on return if the overlay is visible; if an agent is blocked, it points toward the list without hiding the STOP sign.
+Pause the pointer over a sleeping dog for a curious look, or click to pet it. You can still drag the dog to move the panel. While the pointer is over the expanded panel, a small dot marks the list side without interrupting either dog.
+
+After at least a minute away from Herdr, the dog greets you on return if the overlay is visible; if an agent is blocked, it points toward the list without hiding the STOP sign. During a pair scene, petting and greetings show small cues instead of replacing both dogs.
 
 When no agents are working or blocked, the dog holds a blue ball while Herdr reports any unread result. The overlay uses pointer events inside its own panel and whether Herdr is frontmost. It does not read the screen or keyboard. With Reduce Motion on, reactions use still poses.
 
