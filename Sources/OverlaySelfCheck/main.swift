@@ -306,6 +306,14 @@ do {
     }
     check(MascotAnimation.flipFrame(for: .blocked, elapsed: 0.5, reduceMotion: false) == nil,
           "STOP interrupts and suppresses Space reaction")
+    for mood in [MascotMood.sleeping, .working, .pairWorking, .unavailable, .waitingForRead, .celebrating] {
+        check(MascotAnimation.hoverFrame(for: mood, pointerInside: true) == .pointing,
+              "hover takes over every non-STOP mascot scene")
+        check(MascotAnimation.hoverFrame(for: mood, pointerInside: false) == nil,
+              "exiting the panel releases the hover scene")
+    }
+    check(MascotAnimation.hoverFrame(for: .blocked, pointerInside: true) == nil,
+          "STOP wins even while the pointer is over the panel")
     let stopFrames: [MascotFrame] = [.blocked, .blocked1, .blocked2, .blocked3]
     check((0..<32).map { MascotAnimation.frame(for: .blocked, tick: $0, reduceMotion: false) }
           == (0..<32).map { stopFrames[$0 % 16 / 4] }, "STOP animation loops at 2 fps without work frames")

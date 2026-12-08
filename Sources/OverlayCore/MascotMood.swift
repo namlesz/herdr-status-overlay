@@ -216,6 +216,11 @@ public enum MascotAnimation {
         return [MascotFrame.flip0, .flip1, .flip2, .flip3][Int(elapsed / 0.25)]
     }
 
+    /// A hovered panel takes over the mascot, but never hides STOP.
+    public static func hoverFrame(for mood: MascotMood, pointerInside: Bool) -> MascotFrame? {
+        pointerInside && mood != .blocked ? .pointing : nil
+    }
+
     /// Points to lift the art: slow breathing while asleep, little hops while celebrating, otherwise still.
     public static func lift(for mood: MascotMood, tick: Int, reduceMotion: Bool) -> Double {
         guard !reduceMotion else { return 0 }
