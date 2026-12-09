@@ -4,7 +4,6 @@ public enum MascotReaction: Equatable {
 
     /// Crisp 3-pose sitting tail wag (pet0 -> pet2 -> pet1 -> pet2) @ 10 fps.
     public static let petSequence = MascotSequence(
-        id: "pet",
         frames: [.pet0, .pet2, .pet1, .pet2],
         cycleDuration: 0.40,
         loop: true

@@ -873,7 +873,8 @@ final class PanelController: NSObject, NSWindowDelegate {
         let animate = MascotAnimation.isAnimated(for: mood, reduceMotion: reduceMotion)
         let animateReaction = !reduceMotion && (reaction?.kind == .greeting || reaction?.kind == .pet)
         if panel.isVisible && !showingHover && (animate || animateReaction || pairAnimation.needsTicks || flipStartedAt != nil) {
-            let interval = MascotAnimation.smoothFrameInterval
+            let slowIdle = mood == .sleeping && !animateReaction && !pairAnimation.needsTicks && flipStartedAt == nil
+            let interval = slowIdle ? MascotAnimation.idleFrameInterval : MascotAnimation.smoothFrameInterval
             guard animationTimer?.timeInterval != interval else { return }
             animationTimer?.invalidate()
             lastTickAt = uptime

@@ -150,15 +150,17 @@ do {
 
     for activity in PairActivity.allCases {
         let seq = activity.sequence
-        check(seq.frames.count >= 4 && seq.weights.count == seq.frames.count, "pair \(activity) has valid keyframe weights")
+        check(seq.frames.count >= 4, "pair \(activity) has at least four keyframes")
         check(seq.cycleDuration > 0 && seq.activityDuration >= seq.cycleDuration, "pair \(activity) plays at least one full cycle")
         check(seq.loop && seq.framesPerSecond >= 4 && seq.framesPerSecond <= 16,
               "pair \(activity) uses crisp hand-drawn keyframe cadence (\(seq.framesPerSecond) fps)")
         check(seq.keyframe(at: 0) == seq.keyframe(at: seq.cycleDuration), "pair \(activity) wraps seamlessly at its cycle duration")
     }
-    check(PairActivity.chase.sequence.frames.count == 8 && PairActivity.tug.sequence.frames.count == 8
-          && PairActivity.fetch.sequence.frames.count == 8 && PairActivity.hop.sequence.frames.count == 8,
+    check(PairActivity.chase.sequence.frames.count == 8 && PairActivity.hop.sequence.frames.count == 8,
           "upgraded pair scenes use their 8 progressive keyframes")
+    check(PairActivity.tug.sequence.frames == [.pairTug0, .pairTug1, .pairTug2, .pairTug3]
+          && PairActivity.fetch.sequence.frames == [.pairFetch0, .pairFetch1, .pairFetch2, .pairFetch3],
+          "pair tug and fetch skip their unanchored mid frames")
     check(!MascotPairAnimation.enterSequence.loop && !MascotPairAnimation.exitSequence.loop
           && MascotPairAnimation.enterSequence.frames.count == 4
           && MascotPairAnimation.exitSequence.frames.count == 4,
@@ -295,7 +297,7 @@ do {
     // Each work sequence uses crisp drawn keyframes with closed loops and distinct random successors.
     for activity in MascotActivity.allCases {
         let seq = activity.sequence
-        check(seq.frames.count >= 8 && seq.weights.count == seq.frames.count, "\(activity) has valid keyframe weights")
+        check(seq.frames.count >= 8, "\(activity) has at least eight keyframes")
         check(seq.cycleDuration > 0 && seq.activityDuration >= seq.cycleDuration, "\(activity) plays at least one full cycle")
         check(seq.framesPerSecond >= 6 && seq.framesPerSecond <= 16,
               "\(activity) uses crisp hand-drawn cadence (\(seq.framesPerSecond) fps)")

@@ -76,7 +76,6 @@ public enum MascotFrame: String, CaseIterable {
 
 /// Declarative timing plan for one hand-drawn mascot keyframe sequence.
 public struct MascotSequence: Equatable, Hashable {
-    public let id: String
     public let frames: [MascotFrame]
     /// Relative duration weight for each keyframe (same length as `frames`).
     public let weights: [Double]
@@ -88,7 +87,6 @@ public struct MascotSequence: Equatable, Hashable {
     public let activityDuration: Double
 
     public init(
-        id: String,
         frames: [MascotFrame],
         weights: [Double]? = nil,
         cycleDuration: Double,
@@ -96,17 +94,15 @@ public struct MascotSequence: Equatable, Hashable {
         activityDuration: Double? = nil
     ) {
         precondition(!frames.isEmpty, "MascotSequence requires at least one frame")
-        self.id = id
+        precondition(weights.map { $0.count == frames.count && $0.allSatisfy { $0 > 0 } } ?? true,
+                     "MascotSequence needs one positive weight per frame")
+        precondition(cycleDuration > 0 && (activityDuration ?? cycleDuration) >= cycleDuration,
+                     "MascotSequence plays at least one positive cycle")
         self.frames = frames
-        if let weights, weights.count == frames.count, weights.allSatisfy({ $0.isFinite && $0 > 0 }) {
-            self.weights = weights
-        } else {
-            self.weights = Array(repeating: 1.0, count: frames.count)
-        }
-        self.cycleDuration = max(0.05, cycleDuration.isFinite ? cycleDuration : 0.05)
+        self.weights = weights ?? Array(repeating: 1.0, count: frames.count)
+        self.cycleDuration = cycleDuration
         self.loop = loop
-        let resolvedActivity = (activityDuration?.isFinite == true) ? activityDuration! : self.cycleDuration
-        self.activityDuration = max(self.cycleDuration, resolvedActivity)
+        self.activityDuration = activityDuration ?? cycleDuration
     }
 
     /// Average keyframe cadence in frames per second.
@@ -129,7 +125,6 @@ public struct MascotSequence: Equatable, Hashable {
             phase = safeElapsed
         }
         let total = weights.reduce(0, +)
-        guard total > 0 else { return 0 }
         let target = (phase / cycleDuration) * total
         var acc = 0.0
         for (idx, w) in weights.enumerated() {
@@ -149,12 +144,15 @@ public struct MascotSequence: Equatable, Hashable {
 public enum MascotActivity: CaseIterable {
     case running, sniffing, splashing, digging, tugging, rolling, fetching
 
-    public var sequence: MascotSequence {
+    /// Built once; the animation timer reads these on every frame.
+    private static let sequences = Dictionary(uniqueKeysWithValues: allCases.map { ($0, $0.makeSequence()) })
+    public var sequence: MascotSequence { Self.sequences[self]! }
+
+    private func makeSequence() -> MascotSequence {
         switch self {
         case .running:
             // Crisp 8-phase rotary gallop @ 11.1 fps (0.72 s/cycle, 5 cycles = 3.6 s).
             return MascotSequence(
-                id: "run",
                 frames: [.run0, .runMid0, .run2, .runMid1, .run1, .run3, .runMid2, .runMid3],
                 cycleDuration: 0.72,
                 loop: true,
@@ -163,7 +161,6 @@ public enum MascotActivity: CaseIterable {
         case .sniffing:
             // Smooth sniff-down -> lift head alert -> tail wag -> lower head back into sniff (10 beats @ 7.1 fps).
             return MascotSequence(
-                id: "sniff",
                 frames: [.sniff0, .sniffMid0, .sniff1, .sniffMid3, .sniff3, .sniffMid1, .sniff2, .sniffMid1, .sniffMid2, .sniffMid3],
                 weights: [1.1, 1.0, 1.1, 0.9, 1.0, 1.0, 1.3, 1.0, 1.0, 0.9],
                 cycleDuration: 1.4,
@@ -173,7 +170,6 @@ public enum MascotActivity: CaseIterable {
         case .splashing:
             // Pool-locked alternating splashes (8 beats @ 8.3 fps, 0.96 s/cycle).
             return MascotSequence(
-                id: "splash",
                 frames: [.splash0, .splashMid0, .splash1, .splashMid1, .splash2, .splashMid2, .splash3, .splashMid3],
                 cycleDuration: 0.96,
                 loop: true,
@@ -182,7 +178,6 @@ public enum MascotActivity: CaseIterable {
         case .digging:
             // Ground-locked 20-beat story: two digs -> lift bone via digB0 -> proud wag -> drop & bury -> loop (9.1 fps).
             return MascotSequence(
-                id: "dig",
                 frames: [
                     .dig0, .digA0, .dig1, .digC2, .digA0, .dig1,
                     .digA1, .dig2, .digA2, .digB0,
@@ -202,7 +197,6 @@ public enum MascotActivity: CaseIterable {
         case .tugging:
             // Paw-locked playful rope tug (8 beats @ 8.3 fps, 0.96 s/cycle).
             return MascotSequence(
-                id: "tug",
                 frames: [.tug0, .tugMid0, .tug1, .tugMid1, .tug2, .tugMid2, .tug3, .tugMid3],
                 cycleDuration: 0.96,
                 loop: true,
@@ -211,7 +205,6 @@ public enum MascotActivity: CaseIterable {
         case .rolling:
             // Coherent head-right belly roll & roll-back without 180° flip (9 beats @ 7.1 fps, 1.26 s/cycle).
             return MascotSequence(
-                id: "roll",
                 frames: [.roll0, .rollMid2, .rollMid0, .roll1, .rollMid1, .rollMid0, .rollMid2, .roll3, .rollMid3],
                 weights: [1.1, 1.0, 1.0, 1.3, 1.3, 1.0, 1.0, 1.1, 1.1],
                 cycleDuration: 1.26,
@@ -221,7 +214,6 @@ public enum MascotActivity: CaseIterable {
         case .fetching:
             // Complete 12-beat fetch story with smooth turn-around & ball drop return (7.7 fps, 1.56 s/cycle).
             return MascotSequence(
-                id: "fetch",
                 frames: [
                     .fetch0, .fetchA0, .fetch1, .fetchA1, .fetch2, .fetchA2,
                     .fetch3, .fetchA3, .fetchB0, .fetchB1, .fetchB2, .fetchB3
@@ -249,12 +241,15 @@ public enum MascotActivity: CaseIterable {
 public enum PairActivity: CaseIterable, Hashable {
     case chase, tug, fetch, wrestle, hop, dig, splash, steal
 
-    public var sequence: MascotSequence {
+    /// Built once; the animation timer reads these on every frame.
+    private static let sequences = Dictionary(uniqueKeysWithValues: allCases.map { ($0, $0.makeSequence()) })
+    public var sequence: MascotSequence { Self.sequences[self]! }
+
+    private func makeSequence() -> MascotSequence {
         switch self {
         case .chase:
             // Bounding duo with crisp front-three-quarter Papillon turns (8 beats @ 9.1 fps).
             return MascotSequence(
-                id: "pair-chase",
                 frames: [
                     .pairChase0, .pairChaseMid0, .pairChase1, .pairChaseMid1,
                     .pairChase2, .pairChaseMid2, .pairChase3, .pairChaseMid3
@@ -263,34 +258,24 @@ public enum PairActivity: CaseIterable, Hashable {
                 loop: true,
                 activityDuration: 4.4
             )
+        // shortcut: the pair-tug/pair-fetch mid frames sit up to 80 px off the shared ground line and visibly
+        // shake, so both scenes keep their original 4 frames until the extra sheets are re-anchored.
         case .tug:
-            // Paw-locked playful rope tug bridging low bow and braced stance (8 beats @ 7.7 fps).
             return MascotSequence(
-                id: "pair-tug",
-                frames: [
-                    .pairTug0, .pairTugMid0, .pairTug1, .pairTugMid1,
-                    .pairTug2, .pairTugMid2, .pairTug3, .pairTugMid3
-                ],
-                cycleDuration: 1.04,
+                frames: [.pairTug0, .pairTug1, .pairTug2, .pairTug3],
+                cycleDuration: 1.0,
                 loop: true,
-                activityDuration: 4.16
+                activityDuration: 4.0
             )
         case .fetch:
-            // Paw-locked shared blue ball pass between play-bow and standing tap (8 beats @ 6.25 fps).
             return MascotSequence(
-                id: "pair-fetch",
-                frames: [
-                    .pairFetch0, .pairFetchMid0, .pairFetch1, .pairFetchMid1,
-                    .pairFetch2, .pairFetchMid2, .pairFetch3, .pairFetchMid3
-                ],
-                weights: [1.1, 1.0, 1.1, 1.0, 1.1, 1.0, 1.1, 1.0],
-                cycleDuration: 1.28,
+                frames: [.pairFetch0, .pairFetch1, .pairFetch2, .pairFetch3],
+                cycleDuration: 1.0,
                 loop: true,
-                activityDuration: 3.84
+                activityDuration: 4.0
             )
         case .wrestle:
             return MascotSequence(
-                id: "pair-wrestle",
                 frames: [.pairWrestle0, .pairWrestle1, .pairWrestle2, .pairWrestle3],
                 cycleDuration: 1.0,
                 loop: true,
@@ -299,7 +284,6 @@ public enum PairActivity: CaseIterable, Hashable {
         case .hop:
             // Paw-locked paw-lift, little Papillon hop, and nose-to-nose play-bow (8 beats @ 6.25 fps).
             return MascotSequence(
-                id: "pair-hop",
                 frames: [
                     .pairHop0, .pairHopMid0, .pairHop1, .pairHopMid1,
                     .pairHop2, .pairHopMid2, .pairHop3, .pairHopMid3
@@ -312,7 +296,6 @@ public enum PairActivity: CaseIterable, Hashable {
         case .dig:
             // Dirt-mound-locked duo digging (4 beats @ 5.0 fps; ready for extra sheet).
             return MascotSequence(
-                id: "pair-dig",
                 frames: [.pairDig0, .pairDig1, .pairDig2, .pairDig3],
                 cycleDuration: 0.80,
                 loop: true,
@@ -321,7 +304,6 @@ public enum PairActivity: CaseIterable, Hashable {
         case .splash:
             // Pool-locked duo splashing (4 beats @ 5.0 fps; ready for extra sheet).
             return MascotSequence(
-                id: "pair-splash",
                 frames: [.pairSplash0, .pairSplash1, .pairSplash2, .pairSplash3],
                 cycleDuration: 0.80,
                 loop: true,
@@ -330,7 +312,6 @@ public enum PairActivity: CaseIterable, Hashable {
         case .steal:
             // Bone-stealing chase (4 beats @ 4.0 fps; ready for loop-closing extra sheet).
             return MascotSequence(
-                id: "pair-steal",
                 frames: [.pairSteal0, .pairSteal1, .pairSteal2, .pairSteal3],
                 weights: [1.1, 1.0, 1.0, 1.1],
                 cycleDuration: 1.0,
@@ -361,14 +342,12 @@ public struct PairActivityBag {
 /// Drives entry, group activity, and exit smoothly on continuous time without allowing stale pair frames after interruption.
 public struct MascotPairAnimation {
     public static let enterSequence = MascotSequence(
-        id: "pair-enter",
         frames: [.pairEnter0, .pairEnter1, .pairEnter2, .pairEnter3],
         cycleDuration: 0.80,
         loop: false
     )
 
     public static let exitSequence = MascotSequence(
-        id: "pair-exit",
         frames: [.pairExit0, .pairExit1, .pairExit2, .pairExit3],
         cycleDuration: 0.80,
         loop: false
@@ -531,11 +510,12 @@ public struct PairEntryGate: Equatable {
 
 /// Time-based smooth mascot animation helpers (crisp drawn keyframes + 60 fps procedural motion + Reduce Motion fallbacks).
 public enum MascotAnimation {
-    /// Main render cadence for smooth solo & pair sequences, breathing, hops, and drifting zZZ.
+    /// Render cadence for solo & pair sequences, flips, and celebration hops.
     public static let smoothFrameInterval = 1.0 / 60.0
+    /// Sleeping only drifts zZZ and breathes slowly, so the idle state redraws at 20 Hz to save power.
+    public static let idleFrameInterval = 1.0 / 20.0
 
     public static let blockedSequence = MascotSequence(
-        id: "blocked",
         frames: [.blocked, .blocked1, .blocked, .blocked2, .blocked, .blocked3, .blocked],
         weights: [1.4, 1.0, 1.2, 0.5, 1.2, 1.0, 1.2],
         cycleDuration: 2.4,
@@ -543,7 +523,6 @@ public enum MascotAnimation {
     )
 
     public static let flipSequence = MascotSequence(
-        id: "flip",
         frames: [.flip0, .flipMid0, .flip1, .flipMid1, .flip2, .flipMid2, .flipMid3, .flip3],
         cycleDuration: 0.72,
         loop: false

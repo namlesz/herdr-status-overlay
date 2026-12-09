@@ -567,29 +567,24 @@ do {
     }
 }
 
-// Pair 2. PAIR-TUG: Lock planted paws across all 8 tug frames.
+// Pair 2. PAIR-TUG: Lock the extra frames to pair-tug-0's planted paws.
+// shortcut: the base frames stay as originally cut and the mid frames are not played yet (they jump off the
+// ground line); re-anchor them before adding them back to PairActivity.tug.
 do {
     let baseNames = (0..<4).map { "pair-tug-\($0)" }
     let map: ([UInt8]) -> [Float] = { pawsAnchorMap($0, yMin: 365) }
     let ref = map(rgba(frameMap["pair-tug-0"]!))
-    for i in 1..<4 {
-        let name = "pair-tug-\(i)"
-        store(name, lockAnchor(candidate: frameMap[name]!, to: ref, yStart: 365, yEnd: 495, featureMap: map))
-    }
     for (idx, img) in cutExtraPairSheet("pair-tug-extra-sheet", matchBaseNames: baseNames).enumerated() {
         store("pair-tug-mid-\(idx)", lockAnchor(candidate: img, to: ref, yStart: 365, yEnd: 495, featureMap: map))
     }
 }
 
-// Pair 3. PAIR-FETCH: Lock planted paws across all 8 pair-fetch frames.
+// Pair 3. PAIR-FETCH: Lock the extra frames to pair-fetch-0's planted paws.
+// shortcut: same as pair-tug; base frames stay as cut, mid frames wait for re-anchoring.
 do {
     let baseNames = (0..<4).map { "pair-fetch-\($0)" }
     let map: ([UInt8]) -> [Float] = { pawsAnchorMap($0, yMin: 375) }
     let ref = map(rgba(frameMap["pair-fetch-0"]!))
-    for i in 1..<4 {
-        let name = "pair-fetch-\(i)"
-        store(name, lockAnchor(candidate: frameMap[name]!, to: ref, yStart: 375, yEnd: 495, featureMap: map))
-    }
     for (idx, img) in cutExtraPairSheet("pair-fetch-extra-sheet", matchBaseNames: baseNames).enumerated() {
         store("pair-fetch-mid-\(idx)", lockAnchor(candidate: img, to: ref, yStart: 375, yEnd: 495, featureMap: map))
     }
