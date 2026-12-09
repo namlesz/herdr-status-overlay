@@ -120,7 +120,7 @@ public struct ConfettiParticle: Equatable {
 
 /// Generates dual bottom-corner cannon bursts with closed-form air drag, gentle flutter sway, and 3D tumble.
 public enum ConfettiBurstSpec {
-    public static let particlesPerCannon = 52
+    public static let particlesPerCannon = 120
     public static let positionSampleCount = 16
 
     /// Cohesive festive palette tuned for readability on both dark and light macOS desktops.
@@ -181,8 +181,8 @@ public enum ConfettiBurstSpec {
         let terminalFall = max(130, height * Double.random(in: 0.21...0.29, using: &rng))
 
         // Scale initial velocities to display dimensions so arcs fill any monitor from 13" laptop to 6K XDR.
-        let horizontalReach = width * Double.random(in: 0.12...0.82, using: &rng)
-        let verticalReach = height * Double.random(in: 0.48...0.92, using: &rng)
+        let horizontalReach = width * Double.random(in: 0.08...0.90, using: &rng)
+        let verticalReach = height * Double.random(in: 0.42...0.95, using: &rng)
         let vx0 = direction * horizontalReach * drag
         // Account for terminal-velocity drag loss so peaks land squarely inside the upper half of the display.
         let vy0 = (verticalReach * drag) + (terminalFall * 2.3)
@@ -192,7 +192,7 @@ public enum ConfettiBurstSpec {
         let swayPhase = Double.random(in: 0...(2 * .pi), using: &rng)
 
         // Slight volley stagger gives a lively cannon blast instead of a single rigid shell.
-        let delay = Double.random(in: 0.0...0.14, using: &rng)
+        let delay = Double.random(in: 0.0...0.18, using: &rng)
         let duration = Double.random(in: 2.15...2.85, using: &rng)
 
         var positions: [CGPoint] = []
