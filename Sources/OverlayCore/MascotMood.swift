@@ -1,3 +1,5 @@
+import Foundation
+
 /// Pixel mascot state selected from usable sections, with blocked work taking priority.
 public enum MascotMood: Equatable {
     case sleeping, working, pairWorking, blocked, unavailable, celebrating, waitingForRead
@@ -26,68 +28,315 @@ public enum MascotMood: Equatable {
 /// One illustrated mascot frame; `resourceName` is the bundled PNG without extension.
 public enum MascotFrame: String, CaseIterable {
     case pairChase0 = "pair-chase-0", pairChase1 = "pair-chase-1", pairChase2 = "pair-chase-2", pairChase3 = "pair-chase-3"
+    case pairChaseMid0 = "pair-chase-mid-0", pairChaseMid1 = "pair-chase-mid-1", pairChaseMid2 = "pair-chase-mid-2", pairChaseMid3 = "pair-chase-mid-3"
     case pairTug0 = "pair-tug-0", pairTug1 = "pair-tug-1", pairTug2 = "pair-tug-2", pairTug3 = "pair-tug-3"
+    case pairTugMid0 = "pair-tug-mid-0", pairTugMid1 = "pair-tug-mid-1", pairTugMid2 = "pair-tug-mid-2", pairTugMid3 = "pair-tug-mid-3"
     case pairFetch0 = "pair-fetch-0", pairFetch1 = "pair-fetch-1", pairFetch2 = "pair-fetch-2", pairFetch3 = "pair-fetch-3"
+    case pairFetchMid0 = "pair-fetch-mid-0", pairFetchMid1 = "pair-fetch-mid-1", pairFetchMid2 = "pair-fetch-mid-2", pairFetchMid3 = "pair-fetch-mid-3"
     case pairWrestle0 = "pair-wrestle-0", pairWrestle1 = "pair-wrestle-1", pairWrestle2 = "pair-wrestle-2", pairWrestle3 = "pair-wrestle-3"
     case pairHop0 = "pair-hop-0", pairHop1 = "pair-hop-1", pairHop2 = "pair-hop-2", pairHop3 = "pair-hop-3"
+    case pairHopMid0 = "pair-hop-mid-0", pairHopMid1 = "pair-hop-mid-1", pairHopMid2 = "pair-hop-mid-2", pairHopMid3 = "pair-hop-mid-3"
     case pairDig0 = "pair-dig-0", pairDig1 = "pair-dig-1", pairDig2 = "pair-dig-2", pairDig3 = "pair-dig-3"
     case pairSplash0 = "pair-splash-0", pairSplash1 = "pair-splash-1", pairSplash2 = "pair-splash-2", pairSplash3 = "pair-splash-3"
     case pairSteal0 = "pair-steal-0", pairSteal1 = "pair-steal-1", pairSteal2 = "pair-steal-2", pairSteal3 = "pair-steal-3"
     case pairEnter0 = "pair-enter-0", pairEnter1 = "pair-enter-1", pairEnter2 = "pair-enter-2", pairEnter3 = "pair-enter-3"
     case pairExit0 = "pair-exit-0", pairExit1 = "pair-exit-1", pairExit2 = "pair-exit-2", pairExit3 = "pair-exit-3"
+
     case run0 = "run-0", run1 = "run-1", run2 = "run-2", run3 = "run-3"
+    case runMid0 = "run-mid-0", runMid1 = "run-mid-1", runMid2 = "run-mid-2", runMid3 = "run-mid-3"
+
     case sniff0 = "sniff-0", sniff1 = "sniff-1", sniff2 = "sniff-2", sniff3 = "sniff-3"
+    case sniffMid0 = "sniff-mid-0", sniffMid1 = "sniff-mid-1", sniffMid2 = "sniff-mid-2", sniffMid3 = "sniff-mid-3"
+
     case splash0 = "splash-0", splash1 = "splash-1", splash2 = "splash-2", splash3 = "splash-3"
+    case splashMid0 = "splash-mid-0", splashMid1 = "splash-mid-1", splashMid2 = "splash-mid-2", splashMid3 = "splash-mid-3"
+
     case dig0 = "dig-0", dig1 = "dig-1", dig2 = "dig-2", dig3 = "dig-3"
+    case digA0 = "dig-a0", digA1 = "dig-a1", digA2 = "dig-a2", digA3 = "dig-a3"
+    case digB0 = "dig-b0", digB1 = "dig-b1", digB2 = "dig-b2", digB3 = "dig-b3"
+    case digC0 = "dig-c0", digC1 = "dig-c1", digC2 = "dig-c2", digC3 = "dig-c3"
+
     case tug0 = "tug-0", tug1 = "tug-1", tug2 = "tug-2", tug3 = "tug-3"
+    case tugMid0 = "tug-mid-0", tugMid1 = "tug-mid-1", tugMid2 = "tug-mid-2", tugMid3 = "tug-mid-3"
+
     case roll0 = "roll-0", roll1 = "roll-1", roll2 = "roll-2", roll3 = "roll-3"
+    case rollMid0 = "roll-mid-0", rollMid1 = "roll-mid-1", rollMid2 = "roll-mid-2", rollMid3 = "roll-mid-3"
+
     case fetch0 = "fetch-0", fetch1 = "fetch-1", fetch2 = "fetch-2", fetch3 = "fetch-3"
+    case fetchA0 = "fetch-a0", fetchA1 = "fetch-a1", fetchA2 = "fetch-a2", fetchA3 = "fetch-a3"
+    case fetchB0 = "fetch-b0", fetchB1 = "fetch-b1", fetchB2 = "fetch-b2", fetchB3 = "fetch-b3"
     case flip0 = "flip-0", flip1 = "flip-1", flip2 = "flip-2", flip3 = "flip-3"
+    case flipMid0 = "flip-mid-0", flipMid1 = "flip-mid-1", flipMid2 = "flip-mid-2", flipMid3 = "flip-mid-3"
     case blocked, blocked1 = "blocked-1", blocked2 = "blocked-2", blocked3 = "blocked-3"
     case sleeping, celebrating, unavailable, standing
-    case runMid0 = "run-mid-0", runMid1 = "run-mid-1", runMid2 = "run-mid-2", runMid3 = "run-mid-3"
-    case pet0 = "pet-0", pet1 = "pet-1", pointing, sleepyPeek = "sleepy-peek", holdingBall = "holding-ball"
+    case pet0 = "pet-0", pet1 = "pet-1", pet2 = "pet-2", pointing, sleepyPeek = "sleepy-peek", holdingBall = "holding-ball"
 
     public var resourceName: String { rawValue }
+}
+
+/// Declarative timing plan for one hand-drawn mascot keyframe sequence.
+public struct MascotSequence: Equatable, Hashable {
+    public let id: String
+    public let frames: [MascotFrame]
+    /// Relative duration weight for each keyframe (same length as `frames`).
+    public let weights: [Double]
+    /// Duration of one full cycle in seconds.
+    public let cycleDuration: Double
+    /// Whether the sequence wraps seamlessly from the last frame back to the first.
+    public let loop: Bool
+    /// Total duration to play before selecting a successor activity (for looping work scenes).
+    public let activityDuration: Double
+
+    public init(
+        id: String,
+        frames: [MascotFrame],
+        weights: [Double]? = nil,
+        cycleDuration: Double,
+        loop: Bool = true,
+        activityDuration: Double? = nil
+    ) {
+        precondition(!frames.isEmpty, "MascotSequence requires at least one frame")
+        self.id = id
+        self.frames = frames
+        if let weights, weights.count == frames.count, weights.allSatisfy({ $0.isFinite && $0 > 0 }) {
+            self.weights = weights
+        } else {
+            self.weights = Array(repeating: 1.0, count: frames.count)
+        }
+        self.cycleDuration = max(0.05, cycleDuration.isFinite ? cycleDuration : 0.05)
+        self.loop = loop
+        let resolvedActivity = (activityDuration?.isFinite == true) ? activityDuration! : self.cycleDuration
+        self.activityDuration = max(self.cycleDuration, resolvedActivity)
+    }
+
+    /// Average keyframe cadence in frames per second.
+    public var framesPerSecond: Double {
+        Double(frames.count) / cycleDuration
+    }
+
+    /// Selects the keyframe index at `elapsed` seconds.
+    public func frameIndex(at elapsed: Double) -> Int {
+        let count = frames.count
+        guard count > 1 else { return 0 }
+        let safeElapsed = elapsed.isFinite ? elapsed : 0
+        let phase: Double
+        if loop {
+            let mod = safeElapsed.truncatingRemainder(dividingBy: cycleDuration)
+            phase = mod < 0 ? mod + cycleDuration : mod
+        } else {
+            if safeElapsed <= 0 { return 0 }
+            if safeElapsed >= cycleDuration { return count - 1 }
+            phase = safeElapsed
+        }
+        let total = weights.reduce(0, +)
+        guard total > 0 else { return 0 }
+        let target = (phase / cycleDuration) * total
+        var acc = 0.0
+        for (idx, w) in weights.enumerated() {
+            acc += w
+            if target < acc { return idx }
+        }
+        return count - 1
+    }
+
+    /// Selects the drawn keyframe at `elapsed` seconds.
+    public func keyframe(at elapsed: Double) -> MascotFrame {
+        frames[frameIndex(at: elapsed)]
+    }
 }
 
 /// Work activities are selected only at sequence boundaries, never per frame.
 public enum MascotActivity: CaseIterable {
     case running, sniffing, splashing, digging, tugging, rolling, fetching
 
-    public var durationTicks: Int { self == .sniffing ? 16 : 32 }
-    public var cycleTicks: Int { self == .running ? 4 : 8 }
+    public var sequence: MascotSequence {
+        switch self {
+        case .running:
+            // Crisp 8-phase rotary gallop @ 11.1 fps (0.72 s/cycle, 5 cycles = 3.6 s).
+            return MascotSequence(
+                id: "run",
+                frames: [.run0, .runMid0, .run2, .runMid1, .run1, .run3, .runMid2, .runMid3],
+                cycleDuration: 0.72,
+                loop: true,
+                activityDuration: 3.6
+            )
+        case .sniffing:
+            // Smooth sniff-down -> lift head alert -> tail wag -> lower head back into sniff (10 beats @ 7.1 fps).
+            return MascotSequence(
+                id: "sniff",
+                frames: [.sniff0, .sniffMid0, .sniff1, .sniffMid3, .sniff3, .sniffMid1, .sniff2, .sniffMid1, .sniffMid2, .sniffMid3],
+                weights: [1.1, 1.0, 1.1, 0.9, 1.0, 1.0, 1.3, 1.0, 1.0, 0.9],
+                cycleDuration: 1.4,
+                loop: true,
+                activityDuration: 4.2
+            )
+        case .splashing:
+            // Pool-locked alternating splashes (8 beats @ 8.3 fps, 0.96 s/cycle).
+            return MascotSequence(
+                id: "splash",
+                frames: [.splash0, .splashMid0, .splash1, .splashMid1, .splash2, .splashMid2, .splash3, .splashMid3],
+                cycleDuration: 0.96,
+                loop: true,
+                activityDuration: 3.84
+            )
+        case .digging:
+            // Ground-locked 20-beat story: two digs -> lift bone via digB0 -> proud wag -> drop & bury -> loop (9.1 fps).
+            return MascotSequence(
+                id: "dig",
+                frames: [
+                    .dig0, .digA0, .dig1, .digC2, .digA0, .dig1,
+                    .digA1, .dig2, .digA2, .digB0,
+                    .dig3, .digC1, .digA3, .digC1, .dig3,
+                    .digB0, .digB1, .digC3, .digB2, .digB3
+                ],
+                weights: [
+                    1.0, 0.9, 1.0, 1.0, 0.9, 1.0,
+                    1.0, 1.0, 1.0, 1.0,
+                    1.2, 1.1, 1.3, 1.1, 1.2,
+                    1.0, 1.1, 1.0, 1.0, 1.0
+                ],
+                cycleDuration: 2.2,
+                loop: true,
+                activityDuration: 4.4
+            )
+        case .tugging:
+            // Paw-locked playful rope tug (8 beats @ 8.3 fps, 0.96 s/cycle).
+            return MascotSequence(
+                id: "tug",
+                frames: [.tug0, .tugMid0, .tug1, .tugMid1, .tug2, .tugMid2, .tug3, .tugMid3],
+                cycleDuration: 0.96,
+                loop: true,
+                activityDuration: 3.84
+            )
+        case .rolling:
+            // Coherent head-right belly roll & roll-back without 180° flip (9 beats @ 7.1 fps, 1.26 s/cycle).
+            return MascotSequence(
+                id: "roll",
+                frames: [.roll0, .rollMid2, .rollMid0, .roll1, .rollMid1, .rollMid0, .rollMid2, .roll3, .rollMid3],
+                weights: [1.1, 1.0, 1.0, 1.3, 1.3, 1.0, 1.0, 1.1, 1.1],
+                cycleDuration: 1.26,
+                loop: true,
+                activityDuration: 3.78
+            )
+        case .fetching:
+            // Complete 12-beat fetch story with smooth turn-around & ball drop return (7.7 fps, 1.56 s/cycle).
+            return MascotSequence(
+                id: "fetch",
+                frames: [
+                    .fetch0, .fetchA0, .fetch1, .fetchA1, .fetch2, .fetchA2,
+                    .fetch3, .fetchA3, .fetchB0, .fetchB1, .fetchB2, .fetchB3
+                ],
+                weights: [
+                    1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+                    1.2, 1.2, 1.0, 1.0, 1.1, 1.0
+                ],
+                cycleDuration: 1.56,
+                loop: true,
+                activityDuration: 4.68
+            )
+        }
+    }
+
+    public var cycleDuration: Double { sequence.cycleDuration }
+    public var activityDuration: Double { sequence.activityDuration }
 
     public func randomSuccessor() -> MascotActivity {
         Self.allCases.filter { $0 != self }.randomElement()!
     }
-
-    fileprivate var frames: [MascotFrame] {
-        switch self {
-        case .running: return [.run0, .run1, .run2, .run3]
-        case .sniffing: return [.sniff0, .sniff1, .sniff2, .sniff3]
-        case .splashing: return [.splash0, .splash1, .splash2, .splash3]
-        case .digging: return [.dig0, .dig1, .dig2, .dig3]
-        case .tugging: return [.tug0, .tug1, .tug2, .tug3]
-        case .rolling: return [.roll0, .roll1, .roll2, .roll3]
-        case .fetching: return [.fetch0, .fetch1, .fetch2, .fetch3]
-        }
-    }
 }
+
 /// The eight group scenes; a shuffled bag avoids repetition at sequence boundaries.
 public enum PairActivity: CaseIterable, Hashable {
     case chase, tug, fetch, wrestle, hop, dig, splash, steal
 
-    fileprivate var frames: [MascotFrame] {
+    public var sequence: MascotSequence {
         switch self {
-        case .chase: return [.pairChase0, .pairChase1, .pairChase2, .pairChase3]
-        case .tug: return [.pairTug0, .pairTug1, .pairTug2, .pairTug3]
-        case .fetch: return [.pairFetch0, .pairFetch1, .pairFetch2, .pairFetch3]
-        case .wrestle: return [.pairWrestle0, .pairWrestle1, .pairWrestle2, .pairWrestle3]
-        case .hop: return [.pairHop0, .pairHop1, .pairHop2, .pairHop3]
-        case .dig: return [.pairDig0, .pairDig1, .pairDig2, .pairDig3]
-        case .splash: return [.pairSplash0, .pairSplash1, .pairSplash2, .pairSplash3]
-        case .steal: return [.pairSteal0, .pairSteal1, .pairSteal2, .pairSteal3]
+        case .chase:
+            // Bounding duo with crisp front-three-quarter Papillon turns (8 beats @ 9.1 fps).
+            return MascotSequence(
+                id: "pair-chase",
+                frames: [
+                    .pairChase0, .pairChaseMid0, .pairChase1, .pairChaseMid1,
+                    .pairChase2, .pairChaseMid2, .pairChase3, .pairChaseMid3
+                ],
+                cycleDuration: 0.88,
+                loop: true,
+                activityDuration: 4.4
+            )
+        case .tug:
+            // Paw-locked playful rope tug bridging low bow and braced stance (8 beats @ 7.7 fps).
+            return MascotSequence(
+                id: "pair-tug",
+                frames: [
+                    .pairTug0, .pairTugMid0, .pairTug1, .pairTugMid1,
+                    .pairTug2, .pairTugMid2, .pairTug3, .pairTugMid3
+                ],
+                cycleDuration: 1.04,
+                loop: true,
+                activityDuration: 4.16
+            )
+        case .fetch:
+            // Paw-locked shared blue ball pass between play-bow and standing tap (8 beats @ 6.25 fps).
+            return MascotSequence(
+                id: "pair-fetch",
+                frames: [
+                    .pairFetch0, .pairFetchMid0, .pairFetch1, .pairFetchMid1,
+                    .pairFetch2, .pairFetchMid2, .pairFetch3, .pairFetchMid3
+                ],
+                weights: [1.1, 1.0, 1.1, 1.0, 1.1, 1.0, 1.1, 1.0],
+                cycleDuration: 1.28,
+                loop: true,
+                activityDuration: 3.84
+            )
+        case .wrestle:
+            return MascotSequence(
+                id: "pair-wrestle",
+                frames: [.pairWrestle0, .pairWrestle1, .pairWrestle2, .pairWrestle3],
+                cycleDuration: 1.0,
+                loop: true,
+                activityDuration: 4.0
+            )
+        case .hop:
+            // Paw-locked paw-lift, little Papillon hop, and nose-to-nose play-bow (8 beats @ 6.25 fps).
+            return MascotSequence(
+                id: "pair-hop",
+                frames: [
+                    .pairHop0, .pairHopMid0, .pairHop1, .pairHopMid1,
+                    .pairHop2, .pairHopMid2, .pairHop3, .pairHopMid3
+                ],
+                weights: [1.1, 1.0, 1.1, 1.0, 1.1, 1.0, 1.2, 1.0],
+                cycleDuration: 1.28,
+                loop: true,
+                activityDuration: 3.84
+            )
+        case .dig:
+            // Dirt-mound-locked duo digging (4 beats @ 5.0 fps; ready for extra sheet).
+            return MascotSequence(
+                id: "pair-dig",
+                frames: [.pairDig0, .pairDig1, .pairDig2, .pairDig3],
+                cycleDuration: 0.80,
+                loop: true,
+                activityDuration: 4.0
+            )
+        case .splash:
+            // Pool-locked duo splashing (4 beats @ 5.0 fps; ready for extra sheet).
+            return MascotSequence(
+                id: "pair-splash",
+                frames: [.pairSplash0, .pairSplash1, .pairSplash2, .pairSplash3],
+                cycleDuration: 0.80,
+                loop: true,
+                activityDuration: 4.0
+            )
+        case .steal:
+            // Bone-stealing chase (4 beats @ 4.0 fps; ready for loop-closing extra sheet).
+            return MascotSequence(
+                id: "pair-steal",
+                frames: [.pairSteal0, .pairSteal1, .pairSteal2, .pairSteal3],
+                weights: [1.1, 1.0, 1.0, 1.1],
+                cycleDuration: 1.0,
+                loop: true,
+                activityDuration: 4.0
+            )
         }
     }
 }
@@ -109,9 +358,29 @@ public struct PairActivityBag {
     }
 }
 
-/// Drives entry, group activity, and exit without allowing stale pair frames after interruption.
+/// Drives entry, group activity, and exit smoothly on continuous time without allowing stale pair frames after interruption.
 public struct MascotPairAnimation {
-    private enum State { case solo, entering(Int), playing(PairActivity, Int), exiting(Int), still(PairActivity) }
+    public static let enterSequence = MascotSequence(
+        id: "pair-enter",
+        frames: [.pairEnter0, .pairEnter1, .pairEnter2, .pairEnter3],
+        cycleDuration: 0.80,
+        loop: false
+    )
+
+    public static let exitSequence = MascotSequence(
+        id: "pair-exit",
+        frames: [.pairExit0, .pairExit1, .pairExit2, .pairExit3],
+        cycleDuration: 0.80,
+        loop: false
+    )
+
+    private enum State {
+        case solo
+        case entering(Double)
+        case playing(PairActivity, Double)
+        case exiting(Double)
+        case still(PairActivity)
+    }
     private var state: State = .solo
     private var wantsPair = false
 
@@ -140,9 +409,12 @@ public struct MascotPairAnimation {
         switch (active, state) {
         case (true, .solo): state = .entering(0)
         case (true, .still): state = .playing(bag.next(), 0)
-        // The first entry frame contains only the original dog, so there is no friend to send away yet.
-        case (false, .entering(let tick)) where tick < 2: state = .solo
-        case (false, .playing(_, let tick)) where tick.isMultiple(of: 8): state = .exiting(0)
+        // The first quarter of entry shows only the original dog, so there is no friend to send away yet.
+        case (false, .entering(let elapsed)) where elapsed + 1e-6 < Self.enterSequence.cycleDuration / 4.0:
+            state = .solo
+        case (false, .playing(let activity, let elapsed))
+            where Self.isAtCycleBoundary(elapsed, cycle: activity.sequence.cycleDuration):
+            state = .exiting(0)
         case (false, .still): state = .solo
         default: break
         }
@@ -150,70 +422,159 @@ public struct MascotPairAnimation {
 
     public mutating func interrupt() { state = .solo; wantsPair = false }
 
-    public mutating func tick(visible: Bool = true) {
-        guard visible else { return }
+    public mutating func advance(by delta: Double, visible: Bool = true) {
+        guard visible, delta.isFinite, delta > 0 else { return }
         switch state {
-        case .entering(let tick):
-            if tick + 1 < 8 { state = .entering(tick + 1) }
-            else { state = wantsPair ? .playing(bag.next(), 0) : .exiting(0) }
-        case .playing(let activity, let tick):
-            let next = tick + 1
-            if !wantsPair && next.isMultiple(of: 8) { state = .exiting(0) }
-            else { state = next >= 32 ? .playing(bag.next(), 0) : .playing(activity, next) }
-        case .exiting(let tick):
-            if tick + 1 < 8 { state = .exiting(tick + 1) }
-            else { state = wantsPair ? .entering(0) : .solo }
+        case .entering(let elapsed):
+            let next = elapsed + delta
+            if next + 1e-6 < Self.enterSequence.cycleDuration {
+                state = .entering(next)
+            } else {
+                state = wantsPair ? .playing(bag.next(), 0) : .exiting(0)
+            }
+        case .playing(let activity, let elapsed):
+            let seq = activity.sequence
+            let next = elapsed + delta
+            if !wantsPair {
+                let prevCycle = floor((elapsed + 1e-6) / seq.cycleDuration)
+                let nextCycle = floor((next + 1e-6) / seq.cycleDuration)
+                if !next.isFinite || nextCycle > prevCycle || next + 1e-6 >= seq.activityDuration {
+                    state = .exiting(0)
+                } else {
+                    state = .playing(activity, next)
+                }
+            } else if !next.isFinite || next + 1e-6 >= seq.activityDuration {
+                state = .playing(bag.next(), 0)
+            } else {
+                state = .playing(activity, next)
+            }
+        case .exiting(let elapsed):
+            let next = elapsed + delta
+            if next + 1e-6 < Self.exitSequence.cycleDuration {
+                state = .exiting(next)
+            } else {
+                state = wantsPair ? .entering(0) : .solo
+            }
         case .solo, .still: break
+        }
+    }
+
+    public func activeSequence(reduceMotion: Bool) -> (sequence: MascotSequence, elapsed: Double)? {
+        guard !reduceMotion else { return nil }
+        switch state {
+        case .entering(let elapsed): return (Self.enterSequence, elapsed)
+        case .playing(let activity, let elapsed): return (activity.sequence, elapsed)
+        case .exiting(let elapsed): return (Self.exitSequence, elapsed)
+        case .solo, .still: return nil
         }
     }
 
     public func frame(reduceMotion: Bool) -> MascotFrame? {
         if reduceMotion {
-            if case .still(let activity) = state { return activity.frames[0] }
+            if case .still(let activity) = state { return activity.sequence.frames[0] }
             return nil
         }
-        switch state {
-        case .entering(let tick): return [.pairEnter0, .pairEnter1, .pairEnter2, .pairEnter3][tick / 2]
-        case .playing(let activity, let tick): return activity.frames[(tick / 2) % 4]
-        case .exiting(let tick): return [.pairExit0, .pairExit1, .pairExit2, .pairExit3][tick / 2]
-        case .solo, .still: return nil
-        }
+        return activeSequence(reduceMotion: false).map { $0.sequence.keyframe(at: $0.elapsed) }
+    }
+
+    private static func isAtCycleBoundary(_ elapsed: Double, cycle: Double) -> Bool {
+        guard elapsed >= 0, cycle > 0 else { return true }
+        let rem = elapsed.truncatingRemainder(dividingBy: cycle)
+        return rem < 1e-6 || (cycle - rem) < 1e-6
     }
 }
 
+/// Defers switching from solo `.working` to `.pairWorking` until the current solo cycle finishes.
+/// A reached deadline always wins over phase checks so a late timer callback never postpones entry by another loop.
+public struct PairEntryGate: Equatable {
+    public private(set) var pending = false
+    public private(set) var targetElapsed: Double?
 
-/// Frame and vertical offset for an animation tick; ticks are `MascotAnimation.tickInterval` apart.
+    public init() {}
+
+    public mutating func update(
+        selectedMood: MascotMood,
+        currentMood: MascotMood?,
+        visible: Bool,
+        reduceMotion: Bool,
+        activityElapsed: Double,
+        cycleDuration: Double
+    ) -> Bool {
+        guard selectedMood == .pairWorking, currentMood == .working, visible, !reduceMotion,
+              cycleDuration.isFinite, cycleDuration > 0 else {
+            reset()
+            return false
+        }
+        let safeElapsed = activityElapsed.isFinite ? max(0, activityElapsed) : 0
+        if pending, let target = targetElapsed, safeElapsed + 1e-6 >= target {
+            reset()
+            return false
+        }
+        if pending { return true }
+        let rem = safeElapsed.truncatingRemainder(dividingBy: cycleDuration)
+        let atBoundary = safeElapsed < 0.05 || rem < 0.05 || (cycleDuration - rem) < 0.05
+        if atBoundary {
+            reset()
+            return false
+        }
+        let completedCycles = floor(safeElapsed / cycleDuration)
+        targetElapsed = (completedCycles + 1) * cycleDuration
+        pending = true
+        return true
+    }
+
+    public mutating func reset() {
+        pending = false
+        targetElapsed = nil
+    }
+}
+
+/// Time-based smooth mascot animation helpers (crisp drawn keyframes + 60 fps procedural motion + Reduce Motion fallbacks).
 public enum MascotAnimation {
-    public static let tickInterval = 0.125
-    static let stop: [MascotFrame] = [.blocked, .blocked1, .blocked2, .blocked3]
+    /// Main render cadence for smooth solo & pair sequences, breathing, hops, and drifting zZZ.
+    public static let smoothFrameInterval = 1.0 / 60.0
 
-    /// Static poses need no animation ticks; hover and celebration expiry are separate concerns.
+    public static let blockedSequence = MascotSequence(
+        id: "blocked",
+        frames: [.blocked, .blocked1, .blocked, .blocked2, .blocked, .blocked3, .blocked],
+        weights: [1.4, 1.0, 1.2, 0.5, 1.2, 1.0, 1.2],
+        cycleDuration: 2.4,
+        loop: true
+    )
+
+    public static let flipSequence = MascotSequence(
+        id: "flip",
+        frames: [.flip0, .flipMid0, .flip1, .flipMid1, .flip2, .flipMid2, .flipMid3, .flip3],
+        cycleDuration: 0.72,
+        loop: false
+    )
+
+    /// Static poses need no animation timer; hover and celebration expiry are separate concerns.
     public static func isAnimated(for mood: MascotMood, reduceMotion: Bool) -> Bool {
         !reduceMotion && mood != .unavailable && mood != .waitingForRead
     }
 
-    public static func frame(for mood: MascotMood, tick: Int, reduceMotion: Bool,
-                             activity: MascotActivity = .running, inBetween: Bool = false) -> MascotFrame {
+    /// Static or drawn keyframe at `elapsed` seconds (always respects Reduce Motion).
+    public static func frame(for mood: MascotMood, elapsed: Double, reduceMotion: Bool,
+                             activity: MascotActivity = .running) -> MascotFrame {
         switch mood {
         case .working, .pairWorking:
             guard !reduceMotion else { return .standing }
-            let phase = positive(tick, activity.durationTicks)
-            if activity == .running && inBetween {
-                return [MascotFrame.runMid0, .runMid1, .runMid2, .runMid3][phase % 4]
-            }
-            return activity.frames[phase / (activity == .running ? 1 : 2) % 4]
+            return activity.sequence.keyframe(at: elapsed)
         case .sleeping: return .sleeping
         case .waitingForRead: return .holdingBall
-        case .blocked: return reduceMotion ? .blocked : stop[positive(tick, 16) / 4]
+        case .blocked: return reduceMotion ? .blocked : blockedSequence.keyframe(at: elapsed)
         case .celebrating: return .celebrating
         case .unavailable: return .unavailable
         }
     }
 
-    /// A Space change plays once for one second; STOP and Reduce Motion always win.
+    /// A Space change plays once; STOP and Reduce Motion always win.
     public static func flipFrame(for mood: MascotMood, elapsed: Double, reduceMotion: Bool) -> MascotFrame? {
-        guard mood != .blocked, !reduceMotion, elapsed >= 0, elapsed < 1 else { return nil }
-        return [MascotFrame.flip0, .flip1, .flip2, .flip3][Int(elapsed / 0.25)]
+        guard mood != .blocked, !reduceMotion, elapsed.isFinite, elapsed >= 0, elapsed < flipSequence.cycleDuration else {
+            return nil
+        }
+        return flipSequence.keyframe(at: elapsed)
     }
 
     /// A hovered panel takes over the mascot, but never hides STOP.
@@ -221,22 +582,36 @@ public enum MascotAnimation {
         pointerInside && mood != .blocked ? .pointing : nil
     }
 
-    /// Points to lift the art: slow breathing while asleep, little hops while celebrating, otherwise still.
-    public static func lift(for mood: MascotMood, tick: Int, reduceMotion: Bool) -> Double {
-        guard !reduceMotion else { return 0 }
+    /// Smooth continuous vertical offset (pt): gentle sinusoidal breathing while asleep, bouncy hop while celebrating.
+    public static func lift(for mood: MascotMood, elapsed: Double, reduceMotion: Bool) -> Double {
+        guard !reduceMotion, elapsed.isFinite else { return 0 }
         switch mood {
-        case .sleeping: return positive(tick, 24) < 12 ? 1 : 0
-        case .celebrating: return [0, 3, 5, 3][positive(tick, 4)]
-        case .working, .pairWorking, .blocked, .unavailable, .waitingForRead: return 0
+        case .sleeping:
+            let period = 3.2
+            let phase = positiveMod(elapsed, period) / period
+            return 1.1 * (1 - cos(phase * 2 * .pi)) // 0 .. 2.2 pt smooth breath
+        case .celebrating:
+            let hopPeriod = 0.52
+            let u = positiveMod(elapsed, hopPeriod) / hopPeriod
+            // Parabolic gravity arc 4*u*(1-u) peaks smoothly at 5 pt.
+            return 5.0 * (4.0 * u * (1.0 - u))
+        case .working, .pairWorking, .blocked, .unavailable, .waitingForRead:
+            return 0
         }
     }
 
-    /// Three staggered letters drift through a three-second loop; Reduce Motion freezes the trail.
-    public static func sleepPhases(tick: Int, reduceMotion: Bool) -> [Double] {
-        (0..<3).map { index in
-            reduceMotion ? Double(index + 1) / 4 : Double(positive(tick + index * 8, 24)) / 24
+    /// Three staggered letters drift smoothly through a three-second loop; Reduce Motion freezes the trail.
+    public static func sleepPhases(elapsed: Double, reduceMotion: Bool) -> [Double] {
+        let period = 3.0
+        let safe = elapsed.isFinite ? elapsed : 0
+        return (0..<3).map { index in
+            if reduceMotion { return Double(index + 1) / 4 }
+            return positiveMod(safe + Double(index), period) / period
         }
     }
 
-    private static func positive(_ tick: Int, _ period: Int) -> Int { (tick % period + period) % period }
+    private static func positiveMod(_ value: Double, _ period: Double) -> Double {
+        let m = value.truncatingRemainder(dividingBy: period)
+        return m < 0 ? m + period : m
+    }
 }

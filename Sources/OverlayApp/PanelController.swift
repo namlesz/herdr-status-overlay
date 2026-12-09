@@ -20,24 +20,46 @@ private final class HoverTrackingView: NSView {
     override func mouseExited(with event: NSEvent) { onHoverChange?() }
     override func mouseMoved(with event: NSEvent) { onHoverMove?() }
 }
-/// Illustrated dog frames, decoded once from the bundled PNGs.
+/// Illustrated dog frames, decoded lazily on demand with a bounded LRU cache so RAM stays low.
 private enum DogArt {
-    static let frames = Dictionary(uniqueKeysWithValues: MascotFrame.allCases.compactMap { frame in
-        load(frame.resourceName).map { (frame, $0) }
-    })
-    static let stairs = Dictionary(uniqueKeysWithValues: AutoHideStairs.allCases.flatMap(\.frameNames).compactMap { name in
-        load(name).map { (name, $0) }
-    })
+    private static let maxCachedFrames = 48
+    private static var cache: [String: NSImage] = [:]
+    private static var order: [String] = []
+    private static var missing: Set<String> = []
 
-    private static func load(_ name: String) -> NSImage? {
+    static func image(for frame: MascotFrame) -> NSImage? {
+        image(named: frame.resourceName)
+    }
+
+    static func stairsImage(for stairs: AutoHideStairs, progress: CGFloat) -> NSImage? {
+        image(named: stairs.frameNames[stairs.frameIndex(at: progress)])
+    }
+
+    private static func image(named name: String) -> NSImage? {
+        if let cached = cache[name] {
+            if let idx = order.firstIndex(of: name) {
+                order.remove(at: idx)
+                order.append(name)
+            }
+            return cached
+        }
+        guard !missing.contains(name) else { return nil }
         let options = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
         guard let url = Bundle.module.url(forResource: name, withExtension: "png", subdirectory: "Dog"),
               let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let image = CGImageSourceCreateImageAtIndex(source, 0, options) else {
+              let cg = CGImageSourceCreateImageAtIndex(source, 0, options) else {
+            missing.insert(name)
             NSLog("Herdr Status Overlay: missing dog frame %@", name)
             return nil
         }
-        return NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
+        let img = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+        cache[name] = img
+        order.append(name)
+        while order.count > maxCachedFrames {
+            let evicted = order.removeFirst()
+            cache.removeValue(forKey: evicted)
+        }
+        return img
     }
 }
 
@@ -55,7 +77,8 @@ enum AutoHideStairs: CaseIterable {
 
 private final class DogView: NSView {
     static let side: CGFloat = 96
-    private var art: MascotFrame = .sleeping
+    private var currentImage: NSImage?
+    private var imageKey = ""
     private var lift: CGFloat = 0
 
     private var sleepPhases: [Double] = []
@@ -119,9 +142,14 @@ private final class DogView: NSView {
     var stairs: AutoHideStairs? { didSet { needsDisplay = true } }
     var stairsProgress: CGFloat = 0 { didSet { needsDisplay = true } }
 
-    func show(_ art: MascotFrame, lift: CGFloat, sleepPhases: [Double]) {
-        guard art != self.art || lift != self.lift || sleepPhases != self.sleepPhases else { return }
-        self.art = art
+    func show(_ frame: MascotFrame, lift: CGFloat, sleepPhases: [Double]) {
+        let key = frame.resourceName
+        let keyChanged = key != imageKey
+        guard keyChanged || abs(lift - self.lift) > 0.01 || sleepPhases != self.sleepPhases else { return }
+        if keyChanged {
+            self.currentImage = DogArt.image(for: frame)
+            self.imageKey = key
+        }
         self.lift = lift
         self.sleepPhases = sleepPhases
         needsDisplay = true
@@ -139,7 +167,7 @@ private final class DogView: NSView {
             return
         }
         // Inset so the highest hop (5 pt) still fits inside the view.
-        DogArt.frames[art]?.draw(in: NSRect(x: 3, y: 1 + lift, width: Self.side - 6, height: Self.side - 6))
+        currentImage?.draw(in: NSRect(x: 3, y: 1 + lift, width: Self.side - 6, height: Self.side - 6))
         if let listCue {
             let shadow = NSShadow()
             shadow.shadowColor = NSColor.black
@@ -167,10 +195,10 @@ private final class DogView: NSView {
         let blend = min(1, climb * 8)
         let sceneOpacity = blend * min(1, (1 - climb) * 8)
         let rect = NSRect(x: 0, y: 0, width: Self.side, height: Self.side)
-        DogArt.frames[art]?.draw(in: rect.insetBy(dx: 3, dy: 3), from: .zero,
-                                  operation: .sourceOver, fraction: 1 - blend)
-        let frame = stairs.frameNames[stairs.frameIndex(at: stairsProgress)]
-        DogArt.stairs[frame]?.draw(in: rect, from: .zero, operation: .sourceOver, fraction: sceneOpacity)
+        currentImage?.draw(in: rect.insetBy(dx: 3, dy: 3), from: .zero,
+                           operation: .sourceOver, fraction: 1 - blend)
+        DogArt.stairsImage(for: stairs, progress: stairsProgress)?
+            .draw(in: rect, from: .zero, operation: .sourceOver, fraction: sceneOpacity)
     }
 }
 
@@ -351,14 +379,15 @@ final class PanelController: NSObject, NSWindowDelegate {
     private var hoverFrame: MascotFrame? {
         mood.flatMap { MascotAnimation.hoverFrame(for: $0, pointerInside: listHovered) }
     }
-    private var tick = 0
+    private var moodElapsed: TimeInterval = 0
+    private var activityElapsed: TimeInterval = 0
+    private var lastTickAt: TimeInterval = ProcessInfo.processInfo.systemUptime
     private var workActivity = MascotActivity.allCases.randomElement()!
     private var pairAnimation = MascotPairAnimation()
+    private var pairEntryGate = PairEntryGate()
     private var flipStartedAt: TimeInterval?
     private var reactionTimer: Timer?
     private var reaction: (kind: MascotReaction, startedAt: TimeInterval, cueOnly: Bool)?
-    private var pairEntryPending = false
-    private var inBetween = false
     private var mascotCornerConstraints: [NSLayoutConstraint] = []
     private var scrollBottom: NSLayoutConstraint!
     private var scrollTop: NSLayoutConstraint!
@@ -765,7 +794,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         let now = ProcessInfo.processInfo.systemUptime
         guard kind.takesPriority(over: reaction?.kind) else { return }
         flipStartedAt = nil
-        let cueOnly = pairAnimation.needsTicks || mood == .pairWorking || pairEntryPending
+        let cueOnly = pairAnimation.needsTicks || mood == .pairWorking || pairEntryGate.pending
         reaction = (kind, now, cueOnly)
         reactionTimer?.invalidate()
         reactionTimer = Timer.scheduledTimer(withTimeInterval: kind.duration, repeats: false) { [weak self] _ in
@@ -777,7 +806,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     @objc private func activeSpaceChanged() {
         updateHover()
         updateDogMood()
-        guard panel.isVisible, !listHovered, !pairEntryPending, !pairAnimation.needsTicks, mood != .pairWorking,
+        guard panel.isVisible, !listHovered, !pairEntryGate.pending, !pairAnimation.needsTicks, mood != .pairWorking,
               flipStartedAt == nil, reaction == nil, let mood,
               MascotAnimation.flipFrame(for: mood, elapsed: 0,
                   reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) != nil else { return }
@@ -788,13 +817,20 @@ final class PanelController: NSObject, NSWindowDelegate {
     /// Select mood on data changes or celebration expiry, never on every animation frame.
     @objc private func updateDogMood() {
         let now = MonotonicClock.now()
+        let uptime = ProcessInfo.processInfo.systemUptime
         let sections = rendered ?? []
         let selectedMood = MascotMood.select(in: sections, now: now)
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         listHovered = pointerOverExpandedList
-        pairEntryPending = selectedMood == .pairWorking && self.mood == .working && panel.isVisible
-            && !reduceMotion && (inBetween || !tick.isMultiple(of: workActivity.cycleTicks))
-        let mood: MascotMood = pairEntryPending ? .working : selectedMood
+        let deferPairEntry = pairEntryGate.update(
+            selectedMood: selectedMood,
+            currentMood: self.mood,
+            visible: panel.isVisible,
+            reduceMotion: reduceMotion,
+            activityElapsed: activityElapsed,
+            cycleDuration: workActivity.cycleDuration
+        )
+        let mood: MascotMood = deferPairEntry ? .working : selectedMood
         if mood != self.mood {
             self.mood = mood
             if mood == .blocked || mood == .unavailable || mood == .celebrating || reaction?.kind == .blockedHint {
@@ -802,15 +838,16 @@ final class PanelController: NSObject, NSWindowDelegate {
                 reactionTimer?.invalidate()
                 flipStartedAt = nil
             }
-            tick = 0
+            moodElapsed = 0
+            activityElapsed = 0
+            lastTickAt = uptime
             if mood == .working { workActivity = MascotActivity.allCases.randomElement()! }
-            inBetween = false
             dog.setAccessibilityValue(mood == .waitingForRead ? "Unread result" : String(describing: mood))
         }
         if mood == .blocked || mood == .unavailable {
             pairAnimation.interrupt()
         } else {
-            pairAnimation.setActive(!pairEntryPending && MascotMood.workingCount(in: sections) >= 2,
+            pairAnimation.setActive(!pairEntryGate.pending && MascotMood.workingCount(in: sections) >= 2,
                                     reduceMotion: reduceMotion)
         }
         let showingHover = hoverFrame != nil
@@ -836,35 +873,35 @@ final class PanelController: NSObject, NSWindowDelegate {
         let animate = MascotAnimation.isAnimated(for: mood, reduceMotion: reduceMotion)
         let animateReaction = !reduceMotion && (reaction?.kind == .greeting || reaction?.kind == .pet)
         if panel.isVisible && !showingHover && (animate || animateReaction || pairAnimation.needsTicks || flipStartedAt != nil) {
-            let interpolateRun = animate && mood == .working && workActivity == .running
-            let interval = interpolateRun ? MascotAnimation.tickInterval / 2 : MascotAnimation.tickInterval
+            let interval = MascotAnimation.smoothFrameInterval
             guard animationTimer?.timeInterval != interval else { return }
             animationTimer?.invalidate()
-            inBetween = false
-            animationTimer = Timer.scheduledTimer(withTimeInterval: interval,
-                                                  repeats: true) { [weak self] _ in
+            lastTickAt = uptime
+            let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
                 guard let self else { return }
+                let nowUptime = ProcessInfo.processInfo.systemUptime
+                let dt = max(0, min(0.25, nowUptime - self.lastTickAt))
+                self.lastTickAt = nowUptime
                 let wasFlipping = self.flipStartedAt != nil
                 let wasPairTicking = self.pairAnimation.needsTicks
                 let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-                self.inBetween = interpolateRun && !self.inBetween
-                if !self.inBetween {
-                    self.pairAnimation.tick()
+
+                if self.pairAnimation.needsTicks {
+                    self.pairAnimation.advance(by: dt, visible: self.panel.isVisible)
                 }
-                if !self.inBetween, let mood = self.mood, MascotAnimation.isAnimated(for: mood,
-                    reduceMotion: reduceMotion) {
-                    self.tick += 1
-                    if self.pairEntryPending && self.tick.isMultiple(of: self.workActivity.cycleTicks) {
-                        self.updateDogMood()
-                        return
-                    }
-                    if mood == .working && self.tick >= self.workActivity.durationTicks {
-                        let wasRunning = self.workActivity == .running
-                        self.workActivity = self.workActivity.randomSuccessor()
-                        self.tick = 0
-                        if wasRunning != (self.workActivity == .running) {
+                if let mood = self.mood, MascotAnimation.isAnimated(for: mood, reduceMotion: reduceMotion),
+                   self.panel.isVisible, self.hoverFrame == nil {
+                    self.moodElapsed += dt
+                    if mood == .working {
+                        self.activityElapsed += dt
+                        if self.pairEntryGate.pending, let target = self.pairEntryGate.targetElapsed,
+                           self.activityElapsed + 1e-6 >= target {
                             self.updateDogMood()
                             return
+                        }
+                        if self.activityElapsed >= self.workActivity.activityDuration {
+                            self.workActivity = self.workActivity.randomSuccessor()
+                            self.activityElapsed = 0
                         }
                     }
                 }
@@ -872,6 +909,8 @@ final class PanelController: NSObject, NSWindowDelegate {
                 if wasPairTicking && !self.pairAnimation.needsTicks { self.updateDogMood() }
                 if wasFlipping && self.flipStartedAt == nil { self.updateDogMood() }
             }
+            animationTimer = timer
+            RunLoop.main.add(timer, forMode: .common)
         } else {
             animationTimer?.invalidate()
             animationTimer = nil
@@ -880,6 +919,8 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     private func showDogFrame() {
         guard let mood else { return }
+        let uptime = ProcessInfo.processInfo.systemUptime
+
         if let hoverFrame {
             dog.listCue = nil
             dog.show(hoverFrame, lift: 0, sleepPhases: [])
@@ -890,7 +931,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         var listCue: String? = pairFrame != nil && mood == .celebrating ? "✦" : nil
         defer { dog.listCue = listCue }
         if let reaction, panel.isVisible {
-            let elapsed = ProcessInfo.processInfo.systemUptime - reaction.startedAt
+            let elapsed = uptime - reaction.startedAt
             if elapsed < reaction.kind.duration {
                 if reaction.kind == .blockedHint && mood == .blocked {
                     listCue = state.direction.extendsUp ? "↑" : "↓"
@@ -899,8 +940,9 @@ final class PanelController: NSObject, NSWindowDelegate {
                     if reaction.kind == .greeting { listCue = "✦" }
                 }
             }
+            let pairVisible = reaction.cueOnly || pairFrame != nil
             if let frame = reaction.kind.frame(for: mood, elapsed: elapsed, reduceMotion: reduceMotion,
-                                               pairVisible: reaction.cueOnly || pairFrame != nil) {
+                                               pairVisible: pairVisible) {
                 dog.show(frame, lift: 0, sleepPhases: [])
                 return
             }
@@ -911,15 +953,16 @@ final class PanelController: NSObject, NSWindowDelegate {
             return
         }
         if let startedAt = flipStartedAt, panel.isVisible,
-           let frame = MascotAnimation.flipFrame(for: mood,
-               elapsed: ProcessInfo.processInfo.systemUptime - startedAt, reduceMotion: reduceMotion) {
-            dog.show(frame, lift: 0, sleepPhases: [])
+           let flipFrame = MascotAnimation.flipFrame(for: mood, elapsed: uptime - startedAt, reduceMotion: reduceMotion) {
+            dog.show(flipFrame, lift: 0, sleepPhases: [])
             return
         }
         flipStartedAt = nil
-        dog.show(MascotAnimation.frame(for: mood, tick: tick, reduceMotion: reduceMotion, activity: workActivity, inBetween: inBetween),
-                   lift: CGFloat(MascotAnimation.lift(for: mood, tick: tick, reduceMotion: reduceMotion)),
-                   sleepPhases: mood == .sleeping ? MascotAnimation.sleepPhases(tick: tick, reduceMotion: reduceMotion) : [])
+        let seqElapsed = mood == .working ? activityElapsed : moodElapsed
+        let baseFrame = MascotAnimation.frame(for: mood, elapsed: seqElapsed, reduceMotion: reduceMotion, activity: workActivity)
+        dog.show(baseFrame,
+                 lift: CGFloat(MascotAnimation.lift(for: mood, elapsed: moodElapsed, reduceMotion: reduceMotion)),
+                 sleepPhases: mood == .sleeping ? MascotAnimation.sleepPhases(elapsed: moodElapsed, reduceMotion: reduceMotion) : [])
     }
 
     private func toggleButton() -> NSButton {

@@ -25,24 +25,27 @@ for activity in ["run", "sniff", "splash", "dig", "tug", "roll", "fetch", "block
     groups.append((activity + "-sheet", frames))
 }
 groups += [
-        ("states-sheet", [("sleeping", 0, 0)]),
-        ("states-sheet", [("unavailable", 1, 0)]),
-        ("states-sheet", [("celebrating", 0, 1)]),
-        ("states-sheet", [("standing", 1, 1)]),
-    ]
+    ("states-sheet", [("sleeping", 0, 0)]),
+    ("states-sheet", [("unavailable", 1, 0)]),
+    ("states-sheet", [("celebrating", 0, 1)]),
+    ("states-sheet", [("standing", 1, 1)]),
+]
 
 let pairGroups: [(sheet: String, frames: [(name: String, column: Int, row: Int)])] =
     ["chase", "tug", "fetch", "wrestle", "hop", "dig", "splash", "steal", "enter", "exit"].map { activity in
         ("pair-\(activity)-sheet", (0..<4).map { ("pair-\(activity)-\($0)", $0 % 2, $0 / 2) })
     }
+
 struct Box {
     var minX = Int.max, minY = Int.max, maxX = Int.min, maxY = Int.min
+    var isEmpty: Bool { minX > maxX || minY > maxY }
     var width: Int { maxX - minX + 1 }
     var height: Int { maxY - minY + 1 }
     mutating func add(_ x: Int, _ y: Int) {
         minX = min(minX, x); minY = min(minY, y); maxX = max(maxX, x); maxY = max(maxY, y)
     }
     mutating func add(_ other: Box) {
+        guard !other.isEmpty else { return }
         add(other.minX, other.minY); add(other.maxX, other.maxY)
     }
 }
@@ -70,7 +73,7 @@ func load(_ name: String) -> CGImage {
 }
 
 /// Premultiplied RGBA cell with green keyed out (feathered) and green spill removed. Rows run top-down.
-func key(_ sheet: [UInt8], column: Int, row: Int) -> (pixels: [UInt8], box: Box) {
+func key(_ sheet: [UInt8], sheetName: String, column: Int, row: Int) -> (pixels: [UInt8], box: Box) {
     var pixels = [UInt8](repeating: 0, count: cell * cell * 4)
     var box = Box()
     for y in 0..<cell {
@@ -92,6 +95,7 @@ func key(_ sheet: [UInt8], column: Int, row: Int) -> (pixels: [UInt8], box: Box)
             if alpha > 0.125 { box.add(x, y) }
         }
     }
+    if box.isEmpty { fail("empty sprite cell in \(sheetName).png (column \(column), row \(row))") }
     return (pixels, box)
 }
 
@@ -118,17 +122,191 @@ func write(_ image: CGImage, to url: URL) {
     guard CGImageDestinationFinalize(destination) else { fail("cannot write \(url.path)") }
 }
 
-// Key every cell first: one scale for all frames keeps the dog the same size in every mood.
+func opaqueStats(_ pixels: [UInt8]) -> (area: Double, cx: Double, cy: Double, box: Box) {
+    var sumX = 0.0, sumY = 0.0, area = 0.0
+    var box = Box()
+    for y in 0..<canvas {
+        for x in 0..<canvas {
+            let a = Double(pixels[(y * canvas + x) * 4 + 3]) / 255.0
+            if a > 0.15 {
+                area += a
+                sumX += Double(x) * a
+                sumY += Double(y) * a
+                box.add(x, y)
+            }
+        }
+    }
+    return (area, sumX / max(1, area), sumY / max(1, area), box)
+}
+
+func visibleBox(_ pixels: [UInt8], width: Int, height: Int) -> Box {
+    var box = Box()
+    for y in 0..<height {
+        for x in 0..<width {
+            if pixels[(y * width + x) * 4 + 3] > 0 { box.add(x, y) }
+        }
+    }
+    return box
+}
+
+/// Draw `src` scaled around canvas center and shifted by `(dx, dyTopDown)`, clamping inside a transparent margin.
+func transformClamped(_ src: CGImage, scale: Double = 1.0, dx: Double = 0, dyTopDown: Double = 0, margin: Int = 6) -> CGImage {
+    let srcBox = visibleBox(rgba(src), width: src.width, height: src.height)
+    guard srcBox.minX <= srcBox.maxX else { return src }
+
+    let maxSpan = Double(canvas - margin * 2)
+    let fitScale = min(scale, maxSpan / Double(max(1, srcBox.width)), maxSpan / Double(max(1, srcBox.height)))
+    let w = Double(src.width) * fitScale
+    let h = Double(src.height) * fitScale
+
+    var clampedDx = dx
+    var clampedDy = dyTopDown
+    let baseOx = Double(canvas) / 2.0 - w / 2.0
+    let baseTop = Double(canvas) / 2.0 - h / 2.0
+
+    let minX = baseOx + clampedDx + Double(srcBox.minX) * fitScale
+    let maxX = baseOx + clampedDx + Double(srcBox.maxX) * fitScale
+    if minX < Double(margin) { clampedDx += Double(margin) - minX }
+    else if maxX > Double(canvas - 1 - margin) { clampedDx += Double(canvas - 1 - margin) - maxX }
+
+    let minY = baseTop + clampedDy + Double(srcBox.minY) * fitScale
+    let maxY = baseTop + clampedDy + Double(srcBox.maxY) * fitScale
+    if minY < Double(margin) { clampedDy += Double(margin) - minY }
+    else if maxY > Double(canvas - 1 - margin) { clampedDy += Double(canvas - 1 - margin) - maxY }
+
+    let ox = baseOx + clampedDx
+    let oy = Double(canvas) / 2.0 - h / 2.0 - clampedDy
+    let final = context(width: canvas, height: canvas)
+    final.draw(src, in: CGRect(x: ox, y: oy, width: w, height: h))
+    return final.makeImage()!
+}
+
+/// 2D correlation lock aligning a stationary anchor feature (dirt mound, pool, planted paws) onto `ref`.
+/// Uses a fast 4× coarse pass followed by a 1px refinement pass so `swift prepare-dog-assets.swift --check` stays snappy.
+func lockAnchor(candidate: CGImage, to refMap: [Float], yStart: Int, yEnd: Int,
+                featureMap: ([UInt8]) -> [Float]) -> CGImage {
+    let candMap = featureMap(rgba(candidate))
+    func scoreAt(_ dx: Int, _ dy: Int, strideStep: Int) -> Float {
+        var score: Float = 0
+        for y in stride(from: yStart, to: yEnd, by: strideStep) {
+            let sy = y - dy
+            if sy < yStart || sy >= canvas { continue }
+            let row = y * canvas, srow = sy * canvas
+            for x in stride(from: 10, to: canvas - 10, by: strideStep) {
+                let sx = x - dx
+                if sx < 0 || sx >= canvas { continue }
+                let rv = refMap[row + x]
+                if rv > 0 { score += rv * candMap[srow + sx] }
+            }
+        }
+        return score
+    }
+    func isBetter(_ s: Float, _ dx: Int, _ dy: Int, than bestScore: Float, _ bestDx: Int, _ bestDy: Int) -> Bool {
+        if s > bestScore { return true }
+        guard s > 0 && s == bestScore else { return false }
+        return dx * dx + dy * dy < bestDx * bestDx + bestDy * bestDy
+    }
+    var bestScore: Float = 0
+    var bestDx = 0, bestDy = 0
+    for dy in stride(from: -36, through: 36, by: 4) {
+        for dx in stride(from: -36, through: 36, by: 4) {
+            let s = scoreAt(dx, dy, strideStep: 4)
+            if isBetter(s, dx, dy, than: bestScore, bestDx, bestDy) {
+                bestScore = s; bestDx = dx; bestDy = dy
+            }
+        }
+    }
+    guard bestScore > 0 else { return candidate }
+    let cDx = bestDx, cDy = bestDy
+    bestScore = 0
+    bestDx = 0; bestDy = 0
+    for dy in (cDy - 3)...(cDy + 3) {
+        for dx in (cDx - 3)...(cDx + 3) {
+            let s = scoreAt(dx, dy, strideStep: 3)
+            if isBetter(s, dx, dy, than: bestScore, bestDx, bestDy) {
+                bestScore = s; bestDx = dx; bestDy = dy
+            }
+        }
+    }
+    guard bestScore > 0, bestDx != 0 || bestDy != 0 else { return candidate }
+    return transformClamped(candidate, scale: 1.0, dx: Double(bestDx), dyTopDown: Double(bestDy))
+}
+
+func digAnchorMap(_ pixels: [UInt8]) -> [Float] {
+    var m = [Float](repeating: 0, count: canvas * canvas)
+    for y in 350..<canvas {
+        for x in 0..<canvas {
+            let p = (y * canvas + x) * 4
+            let a = Float(pixels[p + 3]) / 255.0
+            if a < 0.2 { continue }
+            let r = Float(pixels[p]) / 255.0
+            let b = Float(pixels[p + 2]) / 255.0
+            if x < 280 && (r - b) > 0.14 && r < 0.78 { m[y * canvas + x] = 2.0 * a }
+            else if x > 330 && y > 380 { m[y * canvas + x] = 1.0 * a }
+        }
+    }
+    return m
+}
+
+func splashAnchorMap(_ pixels: [UInt8]) -> [Float] {
+    var m = [Float](repeating: 0, count: canvas * canvas)
+    for y in 260..<canvas {
+        for x in 0..<canvas {
+            let p = (y * canvas + x) * 4
+            let a = Float(pixels[p + 3]) / 255.0
+            if a < 0.2 { continue }
+            let r = Float(pixels[p]) / 255.0
+            let b = Float(pixels[p + 2]) / 255.0
+            if (b - r) > 0.12 { m[y * canvas + x] = 2.0 * a }
+        }
+    }
+    return m
+}
+
+func pairDigAnchorMap(_ pixels: [UInt8]) -> [Float] {
+    var m = [Float](repeating: 0, count: canvas * canvas)
+    for y in 330..<canvas {
+        for x in 0..<canvas {
+            let p = (y * canvas + x) * 4
+            let a = Float(pixels[p + 3]) / 255.0
+            if a < 0.2 { continue }
+            let r = Float(pixels[p]) / 255.0
+            let b = Float(pixels[p + 2]) / 255.0
+            if (r - b) > 0.14 && r < 0.78 { m[y * canvas + x] = 2.0 * a }
+            else if y > 380 { m[y * canvas + x] = 1.0 * a }
+        }
+    }
+    return m
+}
+
+func pawsAnchorMap(_ pixels: [UInt8], yMin: Int, xMax: Int = canvas) -> [Float] {
+    var m = [Float](repeating: 0, count: canvas * canvas)
+    for y in yMin..<canvas {
+        for x in 0..<xMax {
+            let p = (y * canvas + x) * 4
+            let a = Float(pixels[p + 3]) / 255.0
+            if a > 0.2 { m[y * canvas + x] = a }
+        }
+    }
+    return m
+}
+
+// Key every base cell first: one scale for all solo frames keeps the dog the same size in every mood.
 let loaded = Dictionary(uniqueKeysWithValues: Set(groups.map(\.sheet)).map { ($0, rgba(load($0))) })
-let keyed = groups.map { group in group.frames.map { key(loaded[group.sheet]!, column: $0.column, row: $0.row) } }
+let keyed = groups.map { group in group.frames.map { key(loaded[group.sheet]!, sheetName: group.sheet, column: $0.column, row: $0.row) } }
 let unions = keyed.map { frames in frames.dropFirst().reduce(into: frames[0].box) { $0.add($1.box) } }
 let largest = unions.map { max($0.width, $0.height) }.max()!
 let scale = Double(canvas - padding * 2) / Double(largest)
 
-var frames: [(name: String, image: CGImage)] = []
+var frameMap: [String: CGImage] = [:]
+var frameOrder: [String] = []
+func store(_ name: String, _ img: CGImage) {
+    if frameMap[name] == nil { frameOrder.append(name) }
+    frameMap[name] = img
+}
+
 for (index, group) in groups.enumerated() {
     let union = unions[index]
-    // Bottom-aligned on a shared baseline, horizontally centred on the group's box.
     let drawnWidth = Double(cell) * scale
     let originX = Double(canvas) / 2 - (Double(union.minX) + Double(union.width) / 2) * scale
     let originY = Double(padding) - Double(cell - 1 - union.maxY) * scale
@@ -136,35 +314,209 @@ for (index, group) in groups.enumerated() {
         let target = context(width: canvas, height: canvas)
         target.draw(image(keyedCell.pixels, width: cell, height: cell),
                     in: CGRect(x: originX, y: originY, width: drawnWidth, height: drawnWidth))
-        let result = target.makeImage()!
-        frames.append((frame.name, result))
+        store(frame.name, target.makeImage()!)
     }
 }
-// Register the in-betweens against the original cycle, without shifting any old frame.
-let additions = [
-    ("run-inbetweens-sheet", (0..<4).map { ("run-mid-\($0)", $0 % 2, $0 / 2) }),
-    ("petting-sheet", [("pet-0", 0, 0), ("pet-1", 1, 0)]),
+
+// Extra reaction & solo poses (pet-2 reuses the third sitting frame already in petting-sheet).
+let simpleAdditions: [(String, [(String, Int, Int)])] = [
+    ("petting-sheet", [("pet-0", 0, 0), ("pet-1", 1, 0), ("pet-2", 0, 1)]),
     ("reaction-poses-sheet", [("pointing", 1, 0)]),
     ("reaction-poses-sheet", [("sleepy-peek", 0, 1)]),
     ("ball-sheet", [("holding-ball", 1, 0)]),
 ]
-for (sheet, cells) in additions {
+for (sheet, cells) in simpleAdditions {
     let source = rgba(load(sheet))
-    let keyed = cells.map { key(source, column: $0.1, row: $0.2) }
-    let union = sheet == "run-inbetweens-sheet" ? unions[0]
-        : keyed.dropFirst().reduce(into: keyed[0].box) { $0.add($1.box) }
-    for (cellInfo, keyedCell) in zip(cells, keyed) {
+    let cellsKeyed = cells.map { key(source, sheetName: sheet, column: $0.1, row: $0.2) }
+    let union = cellsKeyed.dropFirst().reduce(into: cellsKeyed[0].box) { $0.add($1.box) }
+    for (cellInfo, keyedCell) in zip(cells, cellsKeyed) {
         let target = context(width: canvas, height: canvas)
         target.draw(image(keyedCell.pixels, width: cell, height: cell), in: CGRect(
             x: Double(canvas) / 2 - (Double(union.minX) + Double(union.width) / 2) * scale,
             y: Double(padding) - Double(cell - 1 - union.maxY) * scale,
             width: Double(cell) * scale, height: Double(cell) * scale))
-        frames.append((cellInfo.0, target.makeImage()!))
+        store(cellInfo.0, target.makeImage()!)
     }
 }
-// Pair scenes use their own shared scale; the legacy frame scale above stays byte-for-byte stable.
+
+// 1. RUN: Match scale of new run-inbetweens to run-0..3 and align all 8 gallop poses along a gentle arc.
+do {
+    let oldRunNames = ["run-0", "run-1", "run-2", "run-3"]
+    let oldStats = oldRunNames.map { opaqueStats(rgba(frameMap[$0]!)) }
+    let targetArea = oldStats.map(\.area).reduce(0, +) / Double(oldStats.count)
+    let targetCy = oldStats.map(\.cy).reduce(0, +) / Double(oldStats.count)
+
+    let midSource = rgba(load("run-inbetweens-sheet"))
+    let midCells = (0..<4).map { key(midSource, sheetName: "run-inbetweens-sheet", column: $0 % 2, row: $0 / 2) }
+    let midRaw = midCells.map { image($0.pixels, width: cell, height: cell) }
+    let avgMidArea = midCells.map { opaqueStats($0.pixels).area }.reduce(0, +) / 4.0
+    let midBoost = sqrt(targetArea / avgMidArea)
+
+    let arcOffsets: [(name: String, img: CGImage, scaleBoost: Double, arcDy: Double)] = [
+        ("run-0",     frameMap["run-0"]!, 1.0,      -7.0),
+        ("run-mid-0", midRaw[0],          midBoost, +2.0),
+        ("run-2",     frameMap["run-2"]!, 1.0,      +7.0),
+        ("run-mid-1", midRaw[1],          midBoost, +1.0),
+        ("run-1",     frameMap["run-1"]!, 1.0,      -6.0),
+        ("run-3",     frameMap["run-3"]!, 1.0,      +1.0),
+        ("run-mid-2", midRaw[2],          midBoost, +7.0),
+        ("run-mid-3", midRaw[3],          midBoost, -3.0),
+    ]
+    for item in arcOffsets {
+        let pre = item.scaleBoost == 1.0 ? item.img : transformClamped(item.img, scale: item.scaleBoost)
+        let st = opaqueStats(rgba(pre))
+        let aligned = transformClamped(pre, scale: 1.0, dx: 256.0 - st.cx, dyTopDown: (targetCy + item.arcDy) - st.cy)
+        store(item.name, aligned)
+    }
+}
+
+// Helper to cut a 2x2 extra sheet at global solo scale before anchor-locking.
+func cutExtraSheet(_ sheet: String) -> [CGImage] {
+    let source = rgba(load(sheet))
+    return (0..<4).map { idx in
+        let k = key(source, sheetName: sheet, column: idx % 2, row: idx / 2)
+        return transformClamped(image(k.pixels, width: cell, height: cell), scale: scale)
+    }
+}
+
+// 2. DIG: Ground-lock all 16 dig frames (dig-0..3 + extra a/b/c) to dig-0's dirt mound & hind paws.
+do {
+    let digRef = digAnchorMap(rgba(frameMap["dig-0"]!))
+    for i in 1..<4 {
+        let name = "dig-\(i)"
+        store(name, lockAnchor(candidate: frameMap[name]!, to: digRef, yStart: 355, yEnd: 495, featureMap: digAnchorMap))
+    }
+    for (tag, sheet) in [("a", "dig-extra-a-sheet"), ("b", "dig-extra-b-sheet"), ("c", "dig-extra-c-sheet")] {
+        for (idx, img) in cutExtraSheet(sheet).enumerated() {
+            let locked = lockAnchor(candidate: img, to: digRef, yStart: 355, yEnd: 495, featureMap: digAnchorMap)
+            store("dig-\(tag)\(idx)", locked)
+        }
+    }
+}
+
+// 3. SPLASH: Lock blue kiddie pool across all 8 splash frames.
+do {
+    let splashRef = splashAnchorMap(rgba(frameMap["splash-0"]!))
+    for i in 1..<4 {
+        let name = "splash-\(i)"
+        store(name, lockAnchor(candidate: frameMap[name]!, to: splashRef, yStart: 265, yEnd: 495, featureMap: splashAnchorMap))
+    }
+    for (idx, img) in cutExtraSheet("splash-extra-sheet").enumerated() {
+        let locked = lockAnchor(candidate: img, to: splashRef, yStart: 265, yEnd: 495, featureMap: splashAnchorMap)
+        store("splash-mid-\(idx)", locked)
+    }
+}
+
+// 4. TUG: Lock planted paws across all 8 tug frames.
+do {
+    let tugMap: ([UInt8]) -> [Float] = { pawsAnchorMap($0, yMin: 365) }
+    let tugRef = tugMap(rgba(frameMap["tug-0"]!))
+    for i in 1..<4 {
+        let name = "tug-\(i)"
+        store(name, lockAnchor(candidate: frameMap[name]!, to: tugRef, yStart: 365, yEnd: 495, featureMap: tugMap))
+    }
+    for (idx, img) in cutExtraSheet("tug-extra-sheet").enumerated() {
+        let locked = lockAnchor(candidate: img, to: tugRef, yStart: 365, yEnd: 495, featureMap: tugMap)
+        store("tug-mid-\(idx)", locked)
+    }
+}
+
+// 5. SNIFF: Lock hind paws & baseline across all 8 sniff frames.
+do {
+    let sniffMap: ([UInt8]) -> [Float] = { pawsAnchorMap($0, yMin: 375, xMax: 290) }
+    let sniffRef = sniffMap(rgba(frameMap["sniff-0"]!))
+    for i in 1..<4 {
+        let name = "sniff-\(i)"
+        store(name, lockAnchor(candidate: frameMap[name]!, to: sniffRef, yStart: 375, yEnd: 495, featureMap: sniffMap))
+    }
+    for (idx, img) in cutExtraSheet("sniff-extra-sheet").enumerated() {
+        let locked = lockAnchor(candidate: img, to: sniffRef, yStart: 375, yEnd: 495, featureMap: sniffMap)
+        store("sniff-mid-\(idx)", locked)
+    }
+}
+
+// 6. ROLL: Center horizontally and align cleanly on a consistent bottom baseline across all 8 roll frames.
+do {
+    let refStats = opaqueStats(rgba(frameMap["roll-0"]!))
+    let targetBottom = refStats.box.maxY
+    for i in 0..<4 {
+        let name = "roll-\(i)"
+        let st = opaqueStats(rgba(frameMap[name]!))
+        store(name, transformClamped(frameMap[name]!, scale: 1.0,
+                                     dx: 256.0 - st.cx, dyTopDown: Double(targetBottom - st.box.maxY)))
+    }
+    for (idx, img) in cutExtraSheet("roll-extra-sheet").enumerated() {
+        let st = opaqueStats(rgba(img))
+        store("roll-mid-\(idx)", transformClamped(img, scale: 1.0,
+                                                  dx: 256.0 - st.cx, dyTopDown: Double(targetBottom - st.box.maxY)))
+    }
+}
+
+// 7. FETCH: Match scale and align all 12 fetch frames (base + extra a/b) on a shared ground baseline.
+do {
+    let baseNames = (0..<4).map { "fetch-\($0)" }
+    let baseStats = baseNames.map { opaqueStats(rgba(frameMap[$0]!)) }
+    let targetArea = baseStats.map(\.area).reduce(0, +) / Double(baseStats.count)
+    let targetBottom = baseStats[3].box.maxY
+
+    for (name, st) in zip(baseNames, baseStats) {
+        store(name, transformClamped(frameMap[name]!, scale: 1.0,
+                                     dx: 256.0 - st.cx, dyTopDown: Double(targetBottom - st.box.maxY)))
+    }
+    for (tag, sheet) in [("a", "fetch-extra-a-sheet"), ("b", "fetch-extra-b-sheet")] {
+        let raw = cutExtraSheet(sheet)
+        let avgArea = raw.map { opaqueStats(rgba($0)).area }.reduce(0, +) / Double(raw.count)
+        let boost = min(1.12, max(0.88, sqrt(targetArea / max(1, avgArea))))
+        for (idx, img) in raw.enumerated() {
+            let scaled = abs(boost - 1.0) < 0.015 ? img : transformClamped(img, scale: boost)
+            let st = opaqueStats(rgba(scaled))
+            store("fetch-\(tag)\(idx)", transformClamped(scaled, scale: 1.0,
+                                                         dx: 256.0 - st.cx, dyTopDown: Double(targetBottom - st.box.maxY)))
+        }
+    }
+}
+
+// 8. FLIP: Match scale of flip-extra-sheet and place all 8 somersault frames along a clean jump arc.
+do {
+    let baseNames = (0..<4).map { "flip-\($0)" }
+    let baseStats = baseNames.map { opaqueStats(rgba(frameMap[$0]!)) }
+    let targetArea = baseStats.map(\.area).reduce(0, +) / Double(baseStats.count)
+    let groundBottom = baseStats[3].box.maxY
+    let groundCy = baseStats[3].cy
+
+    let rawMid = cutExtraSheet("flip-extra-sheet")
+    let avgMidArea = rawMid.map { opaqueStats(rgba($0)).area }.reduce(0, +) / Double(rawMid.count)
+    let boost = min(1.12, max(0.88, sqrt(targetArea / max(1, avgMidArea))))
+    let scaledMid = rawMid.map { abs(boost - 1.0) < 0.015 ? $0 : transformClamped($0, scale: boost) }
+
+    // Grounded start/end frames sit on the shared baseline; airborne somersault frames arc smoothly above it.
+    let grounded: [(String, CGImage)] = [
+        ("flip-0", frameMap["flip-0"]!),
+        ("flip-mid-3", scaledMid[3]),
+        ("flip-3", frameMap["flip-3"]!),
+    ]
+    for (name, img) in grounded {
+        let st = opaqueStats(rgba(img))
+        store(name, transformClamped(img, scale: 1.0,
+                                     dx: 256.0 - st.cx, dyTopDown: Double(groundBottom - st.box.maxY)))
+    }
+    let airborne: [(String, CGImage, Double)] = [
+        ("flip-mid-0", scaledMid[0],       -22.0),
+        ("flip-1",     frameMap["flip-1"]!, -44.0),
+        ("flip-mid-1", scaledMid[1],       -56.0),
+        ("flip-2",     frameMap["flip-2"]!, -52.0),
+        ("flip-mid-2", scaledMid[2],       -26.0),
+    ]
+    for (name, img, liftDy) in airborne {
+        let st = opaqueStats(rgba(img))
+        store(name, transformClamped(img, scale: 1.0,
+                                     dx: 256.0 - st.cx, dyTopDown: (groundCy + liftDy) - st.cy))
+    }
+}
+
+// Pair scenes use their own shared scale; extra sheets and anchor-locking match the base pair scale.
 let pairLoaded = Dictionary(uniqueKeysWithValues: Set(pairGroups.map(\.sheet)).map { ($0, rgba(load($0))) })
-let pairKeyed = pairGroups.map { group in group.frames.map { key(pairLoaded[group.sheet]!, column: $0.column, row: $0.row) } }
+let pairKeyed = pairGroups.map { group in group.frames.map { key(pairLoaded[group.sheet]!, sheetName: group.sheet, column: $0.column, row: $0.row) } }
 let pairUnions = pairKeyed.map { cells in cells.dropFirst().reduce(into: cells[0].box) { $0.add($1.box) } }
 let pairLargest = pairUnions.map { max($0.width, $0.height) }.max()!
 let pairScale = Double(canvas - padding * 2) / Double(pairLargest)
@@ -177,13 +529,115 @@ for (index, group) in pairGroups.enumerated() {
         let target = context(width: canvas, height: canvas)
         target.draw(image(keyedCell.pixels, width: cell, height: cell),
                     in: CGRect(x: originX, y: originY, width: drawnWidth, height: drawnWidth))
-        let result = target.makeImage()!
-        frames.append((frame.name, result))
+        store(frame.name, target.makeImage()!)
+    }
+}
+
+func cutExtraPairSheet(_ sheet: String, matchBaseNames: [String]) -> [CGImage] {
+    let baseArea = matchBaseNames.map { opaqueStats(rgba(frameMap[$0]!)).area }.reduce(0, +) / Double(matchBaseNames.count)
+    let source = rgba(load(sheet))
+    let raw = (0..<4).map { idx -> CGImage in
+        let k = key(source, sheetName: sheet, column: idx % 2, row: idx / 2)
+        return transformClamped(image(k.pixels, width: cell, height: cell), scale: pairScale)
+    }
+    let avgArea = raw.map { opaqueStats(rgba($0)).area }.reduce(0, +) / Double(raw.count)
+    let boost = min(1.12, max(0.88, sqrt(baseArea / max(1, avgArea))))
+    return raw.map { abs(boost - 1.0) < 0.015 ? $0 : transformClamped($0, scale: boost) }
+}
+
+// Pair 1. PAIR-CHASE: Align all 8 bounding frames along a smooth horizontal center & subtle vertical bounce.
+do {
+    let baseNames = (0..<4).map { "pair-chase-\($0)" }
+    let baseStats = baseNames.map { opaqueStats(rgba(frameMap[$0]!)) }
+    let targetCy = baseStats.map(\.cy).reduce(0, +) / Double(baseStats.count)
+    let mids = cutExtraPairSheet("pair-chase-extra-sheet", matchBaseNames: baseNames)
+    let items: [(String, CGImage, Double)] = [
+        ("pair-chase-0",     frameMap["pair-chase-0"]!, -3.0),
+        ("pair-chase-mid-0", mids[0],                   +3.0),
+        ("pair-chase-1",     frameMap["pair-chase-1"]!, -4.0),
+        ("pair-chase-mid-1", mids[1],                   +2.0),
+        ("pair-chase-2",     frameMap["pair-chase-2"]!, -3.0),
+        ("pair-chase-mid-2", mids[2],                   +3.0),
+        ("pair-chase-3",     frameMap["pair-chase-3"]!, -4.0),
+        ("pair-chase-mid-3", mids[3],                   +2.0),
+    ]
+    for (name, img, dy) in items {
+        let st = opaqueStats(rgba(img))
+        store(name, transformClamped(img, scale: 1.0, dx: 256.0 - st.cx, dyTopDown: (targetCy + dy) - st.cy))
+    }
+}
+
+// Pair 2. PAIR-TUG: Lock planted paws across all 8 tug frames.
+do {
+    let baseNames = (0..<4).map { "pair-tug-\($0)" }
+    let map: ([UInt8]) -> [Float] = { pawsAnchorMap($0, yMin: 365) }
+    let ref = map(rgba(frameMap["pair-tug-0"]!))
+    for i in 1..<4 {
+        let name = "pair-tug-\(i)"
+        store(name, lockAnchor(candidate: frameMap[name]!, to: ref, yStart: 365, yEnd: 495, featureMap: map))
+    }
+    for (idx, img) in cutExtraPairSheet("pair-tug-extra-sheet", matchBaseNames: baseNames).enumerated() {
+        store("pair-tug-mid-\(idx)", lockAnchor(candidate: img, to: ref, yStart: 365, yEnd: 495, featureMap: map))
+    }
+}
+
+// Pair 3. PAIR-FETCH: Lock planted paws across all 8 pair-fetch frames.
+do {
+    let baseNames = (0..<4).map { "pair-fetch-\($0)" }
+    let map: ([UInt8]) -> [Float] = { pawsAnchorMap($0, yMin: 375) }
+    let ref = map(rgba(frameMap["pair-fetch-0"]!))
+    for i in 1..<4 {
+        let name = "pair-fetch-\(i)"
+        store(name, lockAnchor(candidate: frameMap[name]!, to: ref, yStart: 375, yEnd: 495, featureMap: map))
+    }
+    for (idx, img) in cutExtraPairSheet("pair-fetch-extra-sheet", matchBaseNames: baseNames).enumerated() {
+        store("pair-fetch-mid-\(idx)", lockAnchor(candidate: img, to: ref, yStart: 375, yEnd: 495, featureMap: map))
+    }
+}
+
+// Pair 4. PAIR-HOP: Lock planted hind paws across all 8 pair-hop frames.
+do {
+    let baseNames = (0..<4).map { "pair-hop-\($0)" }
+    let map: ([UInt8]) -> [Float] = { pawsAnchorMap($0, yMin: 375) }
+    let ref = map(rgba(frameMap["pair-hop-0"]!))
+    for i in 1..<4 {
+        let name = "pair-hop-\(i)"
+        store(name, lockAnchor(candidate: frameMap[name]!, to: ref, yStart: 375, yEnd: 495, featureMap: map))
+    }
+    for (idx, img) in cutExtraPairSheet("pair-hop-extra-sheet", matchBaseNames: baseNames).enumerated() {
+        store("pair-hop-mid-\(idx)", lockAnchor(candidate: img, to: ref, yStart: 375, yEnd: 495, featureMap: map))
+    }
+}
+
+// Pair 5. PAIR-DIG: Lock shared dirt mound and hind paws across pair-dig frames.
+do {
+    let ref = pairDigAnchorMap(rgba(frameMap["pair-dig-0"]!))
+    for i in 1..<4 {
+        let name = "pair-dig-\(i)"
+        store(name, lockAnchor(candidate: frameMap[name]!, to: ref, yStart: 335, yEnd: 495, featureMap: pairDigAnchorMap))
+    }
+}
+
+// Pair 6. PAIR-SPLASH: Lock blue kiddie pool across pair-splash frames.
+do {
+    let ref = splashAnchorMap(rgba(frameMap["pair-splash-0"]!))
+    for i in 1..<4 {
+        let name = "pair-splash-\(i)"
+        store(name, lockAnchor(candidate: frameMap[name]!, to: ref, yStart: 265, yEnd: 495, featureMap: splashAnchorMap))
+    }
+}
+
+// Pair 7. PAIR-ENTER & PAIR-EXIT: Lock the stationary left cream dog's paws while the friend enters/exits.
+for prefix in ["pair-enter", "pair-exit"] {
+    let map: ([UInt8]) -> [Float] = { pawsAnchorMap($0, yMin: 340, xMax: 300) }
+    let ref = map(rgba(frameMap["\(prefix)-0"]!))
+    for i in 1..<4 {
+        let name = "\(prefix)-\(i)"
+        store(name, lockAnchor(candidate: frameMap[name]!, to: ref, yStart: 340, yEnd: 495, featureMap: map))
     }
 }
 
 // Register the complete scenes on the stair edges, not the moving dog's bounding box.
-// Landmarks are measured in each source cell, from its upper-left corner.
 let stairsLandmarks: [(direction: String, cells: [(left: Double, right: Double, top: Double, base: Double)])] = [
     ("climb", [(40, 506, 233, 506), (36, 506, 233, 506), (37, 506, 201, 485), (36, 506, 201, 485)]),
     ("descend", [(48, 508, 249, 508), (48, 508, 249, 508), (36, 508, 232, 508), (36, 508, 232, 508)]),
@@ -191,7 +645,7 @@ let stairsLandmarks: [(direction: String, cells: [(left: Double, right: Double, 
 for scene in stairsLandmarks {
     let pixels = rgba(load("stairs-\(scene.direction)-sheet"))
     for (index, cellEdges) in scene.cells.enumerated() {
-        let frame = key(pixels, column: index % 2, row: index / 2)
+        let frame = key(pixels, sheetName: "stairs-\(scene.direction)-sheet", column: index % 2, row: index / 2)
         let scaleX = 440 / (cellEdges.right - cellEdges.left)
         let scaleY = 259 / (cellEdges.base - cellEdges.top)
         let target = context(width: canvas, height: canvas)
@@ -199,12 +653,11 @@ for scene in stairsLandmarks {
             x: 47 - cellEdges.left * scaleX,
             y: 28 - (Double(cell) - cellEdges.base) * scaleY,
             width: Double(cell) * scaleX, height: Double(cell) * scaleY))
-        let name = "stairs-\(scene.direction)-\(index)"
-        let result = target.makeImage()!
-        frames.append((name, result))
+        store("stairs-\(scene.direction)-\(index)", target.makeImage()!)
     }
 }
 
+let frames: [(name: String, image: CGImage)] = frameOrder.map { ($0, frameMap[$0]!) }
 
 // Verification: alpha present, transparent perimeter, no visible green left.
 for (name, frame) in frames {
@@ -243,18 +696,18 @@ if checking {
     exit(0)
 }
 
-// Review sheet: every frame on a dark and on a light background, to expose fringes.
-let columns = 4, rows = (frames.count + columns - 1) / columns
-let sheet = context(width: canvas * columns, height: canvas * rows * 2)
+// Review sheet: every frame as a 128×128 thumbnail on a dark and on a light background to expose fringes without excessive RAM.
+let thumb = 128, columns = 8, rows = (frames.count + columns - 1) / columns
+let sheet = context(width: thumb * columns, height: thumb * rows * 2)
 for (band, gray) in [(0, 0.20), (1, 0.92)] {
     sheet.setFillColor(CGColor(srgbRed: gray, green: gray + 0.02, blue: gray + 0.06, alpha: 1))
-    sheet.fill(CGRect(x: 0, y: canvas * rows * (1 - band), width: canvas * columns, height: canvas * rows))
+    sheet.fill(CGRect(x: 0, y: thumb * rows * (1 - band), width: thumb * columns, height: thumb * rows))
     for (index, frame) in frames.enumerated() {
-        let x = index % columns * canvas
-        let y = canvas * rows * (2 - band) - (index / columns + 1) * canvas
-        sheet.draw(frame.image, in: CGRect(x: x, y: y, width: canvas, height: canvas))
+        let x = index % columns * thumb
+        let y = thumb * rows * (2 - band) - (index / columns + 1) * thumb
+        sheet.draw(frame.image, in: CGRect(x: x, y: y, width: thumb, height: thumb))
     }
 }
 try FileManager.default.createDirectory(at: URL(fileURLWithPath: ".build"), withIntermediateDirectories: true)
 write(sheet.makeImage()!, to: URL(fileURLWithPath: ".build/dog-contact-sheet.png"))
-print("scale \(String(format: "%.3f", scale)); contact sheet .build/dog-contact-sheet.png")
+print("scale \(String(format: "%.3f", scale)); \(frames.count) frames written; contact sheet .build/dog-contact-sheet.png")

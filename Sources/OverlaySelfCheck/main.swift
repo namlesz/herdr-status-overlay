@@ -148,120 +148,178 @@ do {
     check(zip(pairTurns, pairTurns.dropFirst()).allSatisfy { $0.0 != $0.1 },
           "pair activity bag never repeats at a bag boundary")
 
-    var pair = MascotPairAnimation()
-    check(pair.frame(reduceMotion: false) == nil, "zero pair request stays solo")
-    pair.setActive(true, reduceMotion: false)
-    check(pair.frame(reduceMotion: false) == .pairEnter0, "two-agent transition begins with entry")
-    for _ in 0..<8 { pair.tick() }
-    let firstPairFrame = pair.frame(reduceMotion: false)
-    let pairFrames = (0..<32).map { _ -> MascotFrame in
-        let frame = pair.frame(reduceMotion: false)!
-        pair.tick()
-        return frame
+    for activity in PairActivity.allCases {
+        let seq = activity.sequence
+        check(seq.frames.count >= 4 && seq.weights.count == seq.frames.count, "pair \(activity) has valid keyframe weights")
+        check(seq.cycleDuration > 0 && seq.activityDuration >= seq.cycleDuration, "pair \(activity) plays at least one full cycle")
+        check(seq.loop && seq.framesPerSecond >= 4 && seq.framesPerSecond <= 16,
+              "pair \(activity) uses crisp hand-drawn keyframe cadence (\(seq.framesPerSecond) fps)")
+        check(seq.keyframe(at: 0) == seq.keyframe(at: seq.cycleDuration), "pair \(activity) wraps seamlessly at its cycle duration")
     }
-    check((0..<16).allSatisfy { pairFrames[$0 * 2] == pairFrames[$0 * 2 + 1] },
-          "pair activities animate at four frames per second")
-    check((0..<3).allSatisfy { pairFrames[$0 * 2] != pairFrames[$0 * 2 + 2] }
-          && pairFrames[0] == pairFrames[8], "pair activity advances through four frames and loops over 32 ticks")
+    check(PairActivity.chase.sequence.frames.count == 8 && PairActivity.tug.sequence.frames.count == 8
+          && PairActivity.fetch.sequence.frames.count == 8 && PairActivity.hop.sequence.frames.count == 8,
+          "upgraded pair scenes use their 8 progressive keyframes")
+    check(!MascotPairAnimation.enterSequence.loop && !MascotPairAnimation.exitSequence.loop
+          && MascotPairAnimation.enterSequence.frames.count == 4
+          && MascotPairAnimation.exitSequence.frames.count == 4,
+          "pair entry and exit play crisp one-shot sequences")
+
+    let enterDur = MascotPairAnimation.enterSequence.cycleDuration
+    let exitDur = MascotPairAnimation.exitSequence.cycleDuration
+    var pair = MascotPairAnimation()
+    check(pair.frame(reduceMotion: false) == nil && pair.activeSequence(reduceMotion: false) == nil, "zero pair request stays solo")
+    pair.setActive(true, reduceMotion: false)
+    check(pair.frame(reduceMotion: false) == .pairEnter0
+          && pair.activeSequence(reduceMotion: false)?.sequence == MascotPairAnimation.enterSequence,
+          "two-agent transition begins with entry")
+    pair.advance(by: enterDur)
+    let firstPairSeq = pair.activeSequence(reduceMotion: false)
+    let firstPairFrame = pair.frame(reduceMotion: false)
+    check(firstPairFrame != nil && ![.pairEnter0, .pairEnter1, .pairEnter2, .pairEnter3].contains(firstPairFrame!)
+          && firstPairSeq != nil && firstPairSeq!.sequence != MascotPairAnimation.enterSequence,
+          "entry transitions to shared activity")
+    let seq0 = firstPairSeq!.sequence
+    pair.advance(by: seq0.cycleDuration * 0.5)
+    let midFrame = pair.frame(reduceMotion: false)
+    check(midFrame != firstPairFrame, "pair activity advances smoothly through its keyframes")
+    pair.advance(by: seq0.cycleDuration * 0.5)
+    check(pair.frame(reduceMotion: false) == firstPairFrame, "pair activity loops cleanly at its cycle boundary")
+    let remainingActivity = seq0.activityDuration - seq0.cycleDuration
+    pair.advance(by: remainingActivity)
+    let nextPairSeq = pair.activeSequence(reduceMotion: false)
+    check(nextPairSeq != nil && nextPairSeq!.sequence != seq0 && nextPairSeq!.elapsed == 0,
+          "pair activity advances to a distinct scene after its activity duration")
     let frameBeforeCelebration = pair.frame(reduceMotion: false)
     pair.setActive(true, reduceMotion: false)
     check(pair.frame(reduceMotion: false) == frameBeforeCelebration,
           "completion with two working agents preserves the current pair activity")
-    check(firstPairFrame != nil && ![.pairEnter0, .pairEnter1, .pairEnter2, .pairEnter3].contains(firstPairFrame!),
-          "entry transitions to shared activity")
     pair.setActive(false, reduceMotion: false)
     check(pair.frame(reduceMotion: false) == .pairExit0 && pair.isExiting,
-          "falling below two during celebration keeps the pair exit visible")
+          "falling below two at a cycle boundary starts the pair exit immediately")
     pair.setActive(true, reduceMotion: false)
-    check(pair.frame(reduceMotion: false) == .pairExit0, "renewed activity does not cut off the exit")
-    for _ in 0..<8 { pair.tick() }
+    check(pair.frame(reduceMotion: false) == .pairExit0 && pair.isExiting, "renewed activity does not cut off the exit")
+    pair.advance(by: exitDur)
     check(pair.frame(reduceMotion: false) == .pairEnter0, "renewed activity re-enters after the exit finishes")
     pair.interrupt()
     check(pair.frame(reduceMotion: false) == nil && !pair.needsTicks, "STOP interrupts any stale pair art immediately")
     pair.setActive(true, reduceMotion: true)
     let stillPair = pair.frame(reduceMotion: true)
-    pair.tick()
-    check(stillPair != nil && pair.frame(reduceMotion: true) == stillPair && !pair.needsTicks,
+    pair.advance(by: 1.0)
+    check(stillPair != nil && pair.frame(reduceMotion: true) == stillPair
+          && pair.activeSequence(reduceMotion: true) == nil && !pair.needsTicks,
           "Reduce Motion holds a static pair pose without transition ticks")
     pair.setActive(false, reduceMotion: true)
     check(pair.frame(reduceMotion: true) == nil, "Reduce Motion clears the pair immediately below two")
     var deferredPair = MascotPairAnimation()
     deferredPair.setActive(true, reduceMotion: false)
-    for _ in 0..<32 { deferredPair.tick(visible: false) }
+    for _ in 0..<10 { deferredPair.advance(by: 0.5, visible: false) }
     check(deferredPair.frame(reduceMotion: false) == .pairEnter0,
           "an offscreen scene does not spend its entry frames")
-    for _ in 0..<7 { deferredPair.tick(visible: true) }
+    deferredPair.advance(by: enterDur * 0.85, visible: true)
     check(deferredPair.frame(reduceMotion: false) == .pairEnter3,
           "pair entry resumes from its first visible frames")
-    deferredPair.tick(visible: true)
-    check(deferredPair.frame(reduceMotion: false) != .pairEnter0,
+    deferredPair.advance(by: enterDur * 0.2, visible: true)
+    check(deferredPair.frame(reduceMotion: false) != .pairEnter0
+          && deferredPair.activeSequence(reduceMotion: false)?.sequence != MascotPairAnimation.enterSequence,
           "pair activity starts only after its visible entry completes")
-    for ticks in [0, 1] {
+    for early in [0.0, enterDur * 0.12] {
         var cancelledPair = MascotPairAnimation()
         cancelledPair.setActive(true, reduceMotion: false)
-        for _ in 0..<ticks { cancelledPair.tick() }
-        for _ in 0..<24 { cancelledPair.tick(visible: false) }
+        cancelledPair.advance(by: early)
+        cancelledPair.advance(by: 2.0, visible: false)
         cancelledPair.setActive(false, reduceMotion: false)
         check(cancelledPair.frame(reduceMotion: false) == nil && !cancelledPair.needsTicks,
               "cancelling entry before the friend appears does not invent a visible exit")
     }
     var appearedPair = MascotPairAnimation()
     appearedPair.setActive(true, reduceMotion: false)
-    appearedPair.tick()
-    appearedPair.tick()
+    appearedPair.advance(by: enterDur * 0.30)
     appearedPair.setActive(false, reduceMotion: false)
     check(appearedPair.frame(reduceMotion: false) == .pairEnter1,
           "cancelling after the friend appears lets the entry finish")
-    for _ in 0..<6 { appearedPair.tick() }
-    check(appearedPair.frame(reduceMotion: false) == .pairExit0, "exit follows the completed entry")
+    appearedPair.advance(by: enterDur * 0.75)
+    check(appearedPair.frame(reduceMotion: false) == .pairExit0 && appearedPair.isExiting,
+          "exit follows the completed entry")
 
     var finishingPair = MascotPairAnimation()
     finishingPair.setActive(true, reduceMotion: false)
-    for _ in 0..<11 { finishingPair.tick() }
+    finishingPair.advance(by: enterDur)
+    let activeCycle = finishingPair.activeSequence(reduceMotion: false)!.sequence.cycleDuration
+    finishingPair.advance(by: activeCycle * 0.35)
     let strideFrame = finishingPair.frame(reduceMotion: false)
     finishingPair.setActive(false, reduceMotion: false)
     check(finishingPair.frame(reduceMotion: false) == strideFrame && !finishingPair.isExiting,
           "a stop request preserves the current stride")
-    for _ in 0..<4 { finishingPair.tick() }
+    finishingPair.advance(by: activeCycle * 0.50)
     check(!finishingPair.isExiting, "dogs keep playing until the loop boundary")
-    finishingPair.tick()
-    check(finishingPair.frame(reduceMotion: false) == .pairExit0, "the loop hands off to the exit at its boundary")
+    finishingPair.advance(by: activeCycle * 0.20)
+    check(finishingPair.frame(reduceMotion: false) == .pairExit0 && finishingPair.isExiting,
+          "the loop hands off to the exit at its boundary")
+
+    // Huge finite advance during pending exit must not trap on Int conversion and cleanly transitions to exit.
+    var hugeDeltaPair = MascotPairAnimation()
+    hugeDeltaPair.setActive(true, reduceMotion: false)
+    hugeDeltaPair.advance(by: enterDur)
+    hugeDeltaPair.advance(by: 0.1)
+    hugeDeltaPair.setActive(false, reduceMotion: false)
+    hugeDeltaPair.advance(by: 1e300)
+    check(hugeDeltaPair.isExiting && hugeDeltaPair.frame(reduceMotion: false) == .pairExit0,
+          "huge finite delta exits cleanly without overflowing cycle counts")
+
+    // PairEntryGate defers mid-cycle entry and honors reached deadlines even when a timer fires >50 ms late.
+    var gate = PairEntryGate()
+    check(!gate.update(selectedMood: .pairWorking, currentMood: .working, visible: true,
+                       reduceMotion: false, activityElapsed: 0.02, cycleDuration: 0.72),
+          "pair entry proceeds immediately near a solo cycle boundary")
+    check(gate.update(selectedMood: .pairWorking, currentMood: .working, visible: true,
+                      reduceMotion: false, activityElapsed: 0.30, cycleDuration: 0.72)
+          && gate.pending && gate.targetElapsed == 0.72,
+          "mid-cycle pair entry defers to the end of the current solo cycle")
+    check(gate.update(selectedMood: .pairWorking, currentMood: .working, visible: true,
+                      reduceMotion: false, activityElapsed: 0.65, cycleDuration: 0.72)
+          && gate.pending,
+          "pair entry stays deferred before the deadline")
+    check(!gate.update(selectedMood: .pairWorking, currentMood: .working, visible: true,
+                       reduceMotion: false, activityElapsed: 0.90, cycleDuration: 0.72)
+          && !gate.pending && gate.targetElapsed == nil,
+          "a late timer callback (>50 ms past target) enters pair mode instead of arming another full cycle")
+    check(gate.update(selectedMood: .pairWorking, currentMood: .working, visible: true,
+                      reduceMotion: false, activityElapsed: 0.30, cycleDuration: 0.72),
+          "gate arms again for a fresh mid-cycle transition")
+    check(!gate.update(selectedMood: .pairWorking, currentMood: .working, visible: false,
+                       reduceMotion: false, activityElapsed: 0.35, cycleDuration: 0.72)
+          && !gate.pending,
+          "hiding the panel clears any pending pair-entry deferral")
 
 
-    // Each work sequence retains its duration and speed, but successors are random and distinct.
-    let activityFrames: [[MascotFrame]] = [
-        [.run0, .run1, .run2, .run3], [.sniff0, .sniff1, .sniff2, .sniff3],
-        [.splash0, .splash1, .splash2, .splash3], [.dig0, .dig1, .dig2, .dig3],
-        [.tug0, .tug1, .tug2, .tug3], [.roll0, .roll1, .roll2, .roll3],
-        [.fetch0, .fetch1, .fetch2, .fetch3],
-    ]
-    for (activity, frames) in zip(MascotActivity.allCases, activityFrames) {
-        let duration = activity == .sniffing ? 16 : 32
-        check(activity.durationTicks == duration, "\(activity) retains its duration")
-        let expected = (0..<duration).map { frames[$0 / (activity == .running ? 1 : 2) % 4] }
-        check((0..<duration).map {
-            MascotAnimation.frame(for: .working, tick: $0, reduceMotion: false, activity: activity)
-        } == expected, "\(activity) plays its four frames at the original speed")
+    // Each work sequence uses crisp drawn keyframes with closed loops and distinct random successors.
+    for activity in MascotActivity.allCases {
+        let seq = activity.sequence
+        check(seq.frames.count >= 8 && seq.weights.count == seq.frames.count, "\(activity) has valid keyframe weights")
+        check(seq.cycleDuration > 0 && seq.activityDuration >= seq.cycleDuration, "\(activity) plays at least one full cycle")
+        check(seq.framesPerSecond >= 6 && seq.framesPerSecond <= 16,
+              "\(activity) uses crisp hand-drawn cadence (\(seq.framesPerSecond) fps)")
         check((0..<10).allSatisfy { _ in activity.randomSuccessor() != activity },
               "\(activity) does not immediately repeat in a sample of successors")
-        for t in [Int.min, -209, -5, 0, 7, 40, 1_000_003, Int.max] {
-            check(MascotAnimation.frame(for: .working, tick: t, reduceMotion: true, activity: activity) == .standing,
+        for t in [-50.0, -0.5, 0, 0.25, seq.cycleDuration * 0.5, seq.cycleDuration, 100.3, Double.nan, Double.infinity] {
+            check(MascotAnimation.frame(for: .working, elapsed: t, reduceMotion: true, activity: activity) == .standing,
                   "Reduce Motion keeps every activity still")
-            check(MascotAnimation.frame(for: .working, tick: t, reduceMotion: false, activity: activity)
-                  == MascotAnimation.frame(for: .working, tick: (t % duration + duration) % duration,
-                                           reduceMotion: false, activity: activity),
-                  "activity wraps safely for any tick")
-            check(MascotAnimation.frame(for: .blocked, tick: t, reduceMotion: true, activity: activity) == .blocked,
+            check(MascotAnimation.frame(for: .blocked, elapsed: t, reduceMotion: true, activity: activity) == .blocked,
                   "work activity never changes STOP")
+            let idx = seq.frameIndex(at: t)
+            check(idx >= 0 && idx < seq.frames.count, "\(activity) frame index stays in bounds for \(t)")
         }
+        check(MascotAnimation.frame(for: .working, elapsed: 0, reduceMotion: false, activity: activity)
+              == MascotAnimation.frame(for: .working, elapsed: seq.cycleDuration, reduceMotion: false, activity: activity),
+              "\(activity) wraps seamlessly at its cycle duration")
     }
-    let runCycle: [MascotFrame] = [.run0, .runMid0, .run1, .runMid1, .run2, .runMid2, .run3, .runMid3]
-    check((0..<16).map { MascotAnimation.frame(for: .working, tick: $0 / 2, reduceMotion: false,
-                                              inBetween: !$0.isMultiple(of: 2)) } == runCycle + runCycle,
-          "the 16 fps gallop interleaves four fresh frames without changing its cycle length")
-    check(MascotAnimation.frame(for: .working, tick: 0, reduceMotion: true, inBetween: true) == .standing,
-          "Reduce Motion suppresses gallop in-betweens")
-    check(MascotAnimation.frame(for: .waitingForRead, tick: 0, reduceMotion: true) == .holdingBall,
+    check(MascotActivity.running.sequence.frames == [.run0, .runMid0, .run2, .runMid1, .run1, .run3, .runMid2, .runMid3],
+          "running uses the eight progressive gallop poses")
+    check(MascotActivity.digging.sequence.frames.count == 20 && MascotActivity.digging.sequence.frames[9] == .digB0,
+          "digging uses the smooth 20-beat loop including the mid-lift bone pose")
+    check(MascotActivity.fetching.sequence.frames.count == 12,
+          "fetching uses the complete 12-beat loop-closing story")
+    check(MascotAnimation.frame(for: .waitingForRead, elapsed: 0, reduceMotion: true) == .holdingBall,
           "the unread signal is static and accessible")
 
     let pet = MascotReaction.pet
@@ -273,9 +331,13 @@ do {
         check(reaction.frame(for: .pairWorking, elapsed: 0.2, reduceMotion: false, pairVisible: true) == nil,
               "an interaction never swaps out the pair scene")
     }
-    check(pet.frame(for: .working, elapsed: 0.2, reduceMotion: false) == .pet1 &&
+    let petDur = MascotReaction.petSequence.cycleDuration
+    let petCycle = (0..<4).map {
+        pet.frame(for: .working, elapsed: (Double($0) + 0.5) * (petDur / 4), reduceMotion: false)
+    }
+    check(petCycle == [.pet0, .pet2, .pet1, .pet2] &&
           pet.frame(for: .working, elapsed: 0.2, reduceMotion: true) == .pet0,
-          "a pet wags its tail or holds a still pose in Reduce Motion")
+          "a pet wags smoothly through its three sitting poses or holds still in Reduce Motion")
     check(pet.frame(for: .sleeping, elapsed: 0.2, reduceMotion: false) == .sleepyPeek,
           "a sleeping dog peeks instead of leaping up")
     check(pet.frame(for: .working, elapsed: pet.duration, reduceMotion: false) == nil,
@@ -292,19 +354,20 @@ do {
           "switching between other apps does not reset time away")
     check(presence.update(frontmost: true, now: 180), "one minute away triggers one greeting")
     check(!presence.update(frontmost: true, now: 181), "the greeting is consumed by the first activation")
-    let flipFrames: [MascotFrame] = [.flip0, .flip1, .flip2, .flip3]
+    let flipFrames: [MascotFrame] = [.flip0, .flipMid0, .flip1, .flipMid1, .flip2, .flipMid2, .flipMid3, .flip3]
+    let flipDur = MascotAnimation.flipSequence.cycleDuration
     for mood in [MascotMood.sleeping, .working, .pairWorking, .unavailable, .celebrating] {
         check((0..<8).map {
-            MascotAnimation.flipFrame(for: mood, elapsed: Double($0) * 0.125, reduceMotion: false)
-        } == flipFrames.flatMap { [Optional($0), Optional($0)] }, "Space flip plays exactly once for one second")
-        for elapsed in [-1, 1, 2, Double.infinity, -Double.infinity, Double.nan] {
+            MascotAnimation.flipFrame(for: mood, elapsed: (Double($0) + 0.5) * (flipDur / 8), reduceMotion: false)
+        } == flipFrames.map(Optional.some), "Space flip plays all eight progressive somersault poses once across its duration")
+        for elapsed in [-1, flipDur, flipDur + 1, Double.infinity, -Double.infinity, Double.nan] {
             check(MascotAnimation.flipFrame(for: mood, elapsed: elapsed, reduceMotion: false) == nil,
                   "expired or invalid Space reactions return to normal animation")
         }
-        check(MascotAnimation.flipFrame(for: mood, elapsed: 0.5, reduceMotion: true) == nil,
+        check(MascotAnimation.flipFrame(for: mood, elapsed: 0.4, reduceMotion: true) == nil,
               "Reduce Motion suppresses Space reaction")
     }
-    check(MascotAnimation.flipFrame(for: .blocked, elapsed: 0.5, reduceMotion: false) == nil,
+    check(MascotAnimation.flipFrame(for: .blocked, elapsed: 0.4, reduceMotion: false) == nil,
           "STOP interrupts and suppresses Space reaction")
     for mood in [MascotMood.sleeping, .working, .pairWorking, .unavailable, .waitingForRead, .celebrating] {
         check(MascotAnimation.hoverFrame(for: mood, pointerInside: true) == .pointing,
@@ -314,11 +377,11 @@ do {
     }
     check(MascotAnimation.hoverFrame(for: .blocked, pointerInside: true) == nil,
           "STOP wins even while the pointer is over the panel")
-    let stopFrames: [MascotFrame] = [.blocked, .blocked1, .blocked2, .blocked3]
-    check((0..<32).map { MascotAnimation.frame(for: .blocked, tick: $0, reduceMotion: false) }
-          == (0..<32).map { stopFrames[$0 % 16 / 4] }, "STOP animation loops at 2 fps without work frames")
+    let stopSet = Set((0..<26).map { MascotAnimation.frame(for: .blocked, elapsed: Double($0) * 0.1, reduceMotion: false) })
+    check(stopSet == Set([.blocked, .blocked1, .blocked2, .blocked3]),
+          "STOP animation loops smoothly through all four STOP poses without work frames")
     for mood in [MascotMood.sleeping, .unavailable, .celebrating] {
-        check(Set((0..<48).map { MascotAnimation.frame(for: mood, tick: $0, reduceMotion: false) }).count == 1,
+        check(Set((0..<48).map { MascotAnimation.frame(for: mood, elapsed: Double($0) * 0.1, reduceMotion: false) }).count == 1,
               "\(mood) keeps its single state frame")
     }
     for mood in [MascotMood.sleeping, .working, .pairWorking, .blocked, .unavailable, .celebrating] {
@@ -326,32 +389,42 @@ do {
               "Reduce Motion needs no animation timer for \(mood)")
         check(MascotAnimation.isAnimated(for: mood, reduceMotion: false) == (mood != .unavailable),
               "only moving poses need animation ticks: \(mood)")
-        check((0..<48).allSatisfy { MascotAnimation.lift(for: mood, tick: $0, reduceMotion: true) == 0 },
+        check((0..<48).allSatisfy { MascotAnimation.lift(for: mood, elapsed: Double($0) * 0.08, reduceMotion: true) == 0 },
               "Reduce Motion stops \(mood) bobbing")
-        check((0..<48).allSatisfy { (0...5).contains(MascotAnimation.lift(for: mood, tick: $0, reduceMotion: false)) },
+        check((0..<48).allSatisfy { (0...5).contains(MascotAnimation.lift(for: mood, elapsed: Double($0) * 0.08, reduceMotion: false)) },
               "\(mood) lift stays inside the view inset")
     }
+    check(MascotAnimation.lift(for: .sleeping, elapsed: 1.6, reduceMotion: false) > 1.5
+          && MascotAnimation.lift(for: .sleeping, elapsed: 0, reduceMotion: false) == 0,
+          "sleeping uses a smooth continuous breathing wave")
+    check(MascotAnimation.lift(for: .celebrating, elapsed: 0.26, reduceMotion: false) > 4.5,
+          "celebrating hops smoothly up to its 5 pt peak")
 
-    let stillSleep = MascotAnimation.sleepPhases(tick: 0, reduceMotion: true)
-    for t in [-5, 0, 1, 23, 24, 1_000_003] {
-        let phases = MascotAnimation.sleepPhases(tick: t, reduceMotion: false)
+    let stillSleep = MascotAnimation.sleepPhases(elapsed: 0, reduceMotion: true)
+    for t in [-5.0, 0, 0.125, 1.5, 2.9, 3.0, 100.3] {
+        let phases = MascotAnimation.sleepPhases(elapsed: t, reduceMotion: false)
         check(phases.count == 3 && Set(phases).count == 3 && phases.allSatisfy { (0..<1).contains($0) },
               "three staggered sleep letters remain inside their animation cycle")
-        check(MascotAnimation.sleepPhases(tick: t, reduceMotion: true) == stillSleep,
+        check(MascotAnimation.sleepPhases(elapsed: t, reduceMotion: true) == stillSleep,
               "Reduce Motion freezes sleep letters")
     }
-    check(MascotAnimation.sleepPhases(tick: 0, reduceMotion: false)
-          != MascotAnimation.sleepPhases(tick: 1, reduceMotion: false), "sleep letters animate on each tick")
-    check(MascotAnimation.sleepPhases(tick: 0, reduceMotion: false)
-          == MascotAnimation.sleepPhases(tick: 24, reduceMotion: false), "sleep letters loop every three seconds")
+    check(MascotAnimation.sleepPhases(elapsed: 0, reduceMotion: false)
+          != MascotAnimation.sleepPhases(elapsed: 1.0 / 60.0, reduceMotion: false), "sleep letters animate smoothly at 60 fps")
+    check(zip(MascotAnimation.sleepPhases(elapsed: 0, reduceMotion: false),
+              MascotAnimation.sleepPhases(elapsed: 3.0, reduceMotion: false)).allSatisfy { abs($0 - $1) < 1e-9 },
+          "sleep letters loop every three seconds")
 
-    // Every selectable frame ships as a transparent PNG with a clear perimeter.
     let resources = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         .appendingPathComponent("../OverlayApp/Resources/Dog").standardizedFileURL
+    func loadPNG(_ name: String) -> CGImage? {
+        let url = resources.appendingPathComponent(name + ".png")
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    }
+
+    // Every selectable frame ships as a transparent PNG with a clear perimeter.
     for frame in MascotFrame.allCases {
-        let url = resources.appendingPathComponent(frame.resourceName + ".png")
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+        guard let image = loadPNG(frame.resourceName) else {
             check(false, "\(frame.resourceName).png loads"); continue
         }
         var pixels = [UInt8](repeating: 0, count: image.width * image.height * 4)

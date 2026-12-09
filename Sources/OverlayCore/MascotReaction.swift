@@ -2,6 +2,14 @@
 public enum MascotReaction: Equatable {
     case curious, pet, greeting, blockedHint
 
+    /// Crisp 3-pose sitting tail wag (pet0 -> pet2 -> pet1 -> pet2) @ 10 fps.
+    public static let petSequence = MascotSequence(
+        id: "pet",
+        frames: [.pet0, .pet2, .pet1, .pet2],
+        cycleDuration: 0.40,
+        loop: true
+    )
+
     public var duration: Double {
         switch self {
         case .curious: return 0.65
@@ -26,11 +34,12 @@ public enum MascotReaction: Equatable {
 
     public func frame(for mood: MascotMood, elapsed: Double, reduceMotion: Bool,
                       pairVisible: Bool = false) -> MascotFrame? {
-        guard !pairVisible, elapsed >= 0, elapsed < duration, mood != .blocked, mood != .celebrating else { return nil }
+        guard !pairVisible, elapsed.isFinite, elapsed >= 0, elapsed < duration, mood != .blocked, mood != .celebrating else { return nil }
         switch self {
         case .curious: return mood == .sleeping ? .unavailable : nil // The existing head-tilt pose.
         case .pet where mood == .sleeping: return .sleepyPeek
-        case .pet, .greeting: return reduceMotion || Int(elapsed / 0.15) % 2 == 0 ? .pet0 : .pet1
+        case .pet, .greeting:
+            return reduceMotion ? .pet0 : Self.petSequence.keyframe(at: elapsed)
         case .blockedHint: return nil // Keep STOP art on screen; the view adds a directional cue.
         }
     }
