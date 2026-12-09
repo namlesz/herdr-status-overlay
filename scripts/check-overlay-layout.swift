@@ -562,9 +562,22 @@ struct OverlayLayoutCheck {
         try renderRows([agent("confetti-agent", "done", "finished")])
         require(!confettiPanel.isVisible, "hidden overlay panel suppresses confetti on agent completion")
         let restoredConfetti = PanelController(stateFile: url)
-        require(restoredConfetti.isConfettiOnCompleteEnabled, "confetti preference survives restart")
-        controller.setConfettiOnComplete(false, preview: false)
+        require(restoredConfetti.isConfettiOnCompleteEnabled && restoredConfetti.celebrationEffect == .random,
+                "confetti preference survives restart as random celebration pool")
+        controller.setCelebrationEffect(.fixed(.fireworks), preview: false)
+        let restoredFixed = PanelController(stateFile: url)
+        require(restoredFixed.celebrationEffect == .fixed(.fireworks) && !confettiPanel.isVisible,
+                "fixed celebration effect persists across restart without showing a window")
+        for effect in CelebrationEffect.allCases {
+            let scene = CelebrationScene.make(effect: effect, in: CGSize(width: 1440, height: 900), origin: CGPoint(x: 400, y: 600))
+            let layers = confettiOverlay.buildLayers(for: scene, baseTime: 0)
+            require(!layers.isEmpty && layers.allSatisfy { ($0.animationKeys() ?? []).isEmpty == false },
+                    "\(effect.rawValue) builds animated CoreAnimation layers without displaying a window")
+        }
+        controller.setCelebrationEffect(.off, preview: false)
+        require(controller.celebrationEffect == .off && !controller.isConfettiOnCompleteEnabled,
+                "setting celebration effect to off disables completion effects")
 
-        print("Overlay AppKit layout checks passed (four directions, dynamic badge, restoration, both scrollbar styles, edge dragging and confetti window).")
+        print("Overlay AppKit layout checks passed (four directions, dynamic badge, restoration, both scrollbar styles, edge dragging and all 11 celebration effects).")
     }
 }

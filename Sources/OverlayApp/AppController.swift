@@ -13,7 +13,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private var toggleItem: NSMenuItem?
     private var autoHideItem: NSMenuItem?
-    private var confettiItem: NSMenuItem?
+    private var celebrationMenu: NSMenu?
     private var dogScaleItem: NSMenuItem?
     private var badgeOpacityItem: NSMenuItem?
     private var timer: Timer?
@@ -126,11 +126,27 @@ final class AppController: NSObject, NSApplicationDelegate {
         autoHide.state = panel.isAutoHideEnabled ? .on : .off
         menu.addItem(autoHide)
         autoHideItem = autoHide
-        let confetti = NSMenuItem(title: "Confetti", action: #selector(toggleConfetti), keyEquivalent: "")
-        confetti.target = self
-        confetti.state = panel.isConfettiOnCompleteEnabled ? .on : .off
-        menu.addItem(confetti)
-        confettiItem = confetti
+        let celebration = NSMenuItem(title: "Celebration effect", action: nil, keyEquivalent: "")
+        let celebrations = NSMenu()
+        let offChoice = NSMenuItem(title: "Off", action: #selector(selectCelebrationEffect(_:)), keyEquivalent: "")
+        offChoice.target = self
+        offChoice.representedObject = CelebrationSelection.off.rawValue
+        celebrations.addItem(offChoice)
+        let randomChoice = NSMenuItem(title: "Random", action: #selector(selectCelebrationEffect(_:)), keyEquivalent: "")
+        randomChoice.target = self
+        randomChoice.representedObject = CelebrationSelection.random.rawValue
+        celebrations.addItem(randomChoice)
+        celebrations.addItem(.separator())
+        for effect in CelebrationEffect.allCases {
+            let choice = NSMenuItem(title: effect.title, action: #selector(selectCelebrationEffect(_:)), keyEquivalent: "")
+            choice.target = self
+            choice.representedObject = CelebrationSelection.fixed(effect).rawValue
+            celebrations.addItem(choice)
+        }
+        celebration.submenu = celebrations
+        menu.addItem(celebration)
+        celebrationMenu = celebrations
+        updateCelebrationMenuState()
         let dogScale = NSMenuItem(title: "Dog scale: \(panel.dogScalePercent)%…", action: #selector(changeDogScale), keyEquivalent: "")
         dogScale.target = self
         menu.addItem(dogScale)
@@ -174,9 +190,18 @@ final class AppController: NSObject, NSApplicationDelegate {
         autoHideItem?.state = panel.isAutoHideEnabled ? .on : .off
     }
 
-    @objc private func toggleConfetti() {
-        panel.setConfettiOnComplete(!panel.isConfettiOnCompleteEnabled, preview: true)
-        confettiItem?.state = panel.isConfettiOnCompleteEnabled ? .on : .off
+    @objc private func selectCelebrationEffect(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let selection = CelebrationSelection(rawValue: raw) else { return }
+        panel.setCelebrationEffect(selection, preview: selection.isEnabled)
+        updateCelebrationMenuState()
+    }
+
+    private func updateCelebrationMenuState() {
+        let current = panel.celebrationEffect.rawValue
+        for item in celebrationMenu?.items ?? [] where !item.isSeparatorItem {
+            item.state = (item.representedObject as? String) == current ? .on : .off
+        }
     }
 
     @objc private func changeDogScale() {

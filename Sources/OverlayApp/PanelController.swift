@@ -371,6 +371,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     private var animationTimer: Timer?
     private var celebrationTimer: Timer?
     private var confettiTrigger = ConfettiTrigger()
+    private var celebrationPicker = CelebrationPicker()
     private let confetti = ConfettiOverlay()
     private var hover = AutoHideHover()
     private var hoverTimer: Timer?
@@ -441,6 +442,7 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     var isAutoHideEnabled: Bool { state.autoHide }
     var isConfettiOnCompleteEnabled: Bool { state.confettiOnComplete }
+    var celebrationEffect: CelebrationSelection { state.celebrationEffect }
     var direction: PanelDirection { state.direction }
 
     func setDirection(_ direction: PanelDirection) {
@@ -487,14 +489,35 @@ final class PanelController: NSObject, NSWindowDelegate {
     }
 
     func setConfettiOnComplete(_ enabled: Bool, preview: Bool = false) {
-        state.confettiOnComplete = enabled
+        let next: CelebrationSelection = enabled
+            ? (state.celebrationEffect.isEnabled ? state.celebrationEffect : .random)
+            : .off
+        setCelebrationEffect(next, preview: preview)
+    }
+
+    func setCelebrationEffect(_ selection: CelebrationSelection, preview: Bool = false) {
+        state.celebrationEffect = selection
         confettiTrigger.resetSeen(from: rendered ?? [])
         saveState()
-        if !enabled {
+        if !selection.isEnabled {
             confetti.dismiss()
         } else if preview {
-            confetti.fire(on: ConfettiOverlay.focusedScreen(fallback: currentScreen))
+            fireCelebration()
         }
+    }
+
+    private func fireCelebration() {
+        guard let effect = celebrationPicker.pick(for: state.celebrationEffect),
+              let screen = ConfettiOverlay.focusedScreen(fallback: currentScreen) else { return }
+        confetti.fire(effect: effect, on: screen, origin: mascotOrigin(on: screen))
+    }
+
+    private func mascotOrigin(on screen: NSScreen) -> CGPoint? {
+        guard panel.isVisible else { return nil }
+        let dogFrameOnScreen = panel.convertToScreen(dog.convert(dog.bounds, to: nil))
+        let center = CGPoint(x: dogFrameOnScreen.midX, y: dogFrameOnScreen.midY)
+        guard screen.frame.contains(center) else { return nil }
+        return CGPoint(x: center.x - screen.frame.minX, y: center.y - screen.frame.minY)
     }
 
     func dismissTransientOverlays() {
@@ -597,7 +620,7 @@ final class PanelController: NSObject, NSWindowDelegate {
             panelVisible: state.visible,
             reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         ) {
-            confetti.fire(on: ConfettiOverlay.focusedScreen(fallback: currentScreen))
+            fireCelebration()
         }
     }
 

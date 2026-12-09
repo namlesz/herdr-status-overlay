@@ -990,6 +990,102 @@ do {
     let totalDur = ConfettiBurstSpec.totalDuration(of: particles)
     check(totalDur >= 2.1 && totalDur <= 3.2, "confetti burst completes within 2.1–3.2 seconds")
     check(ConfettiBurstSpec.makeParticles(in: .zero, using: &rng).isEmpty, "degenerate display bounds emit no particles")
+
+    // Celebration effects catalog, persistence, migration, non-repeating random picker, and all 11 scene specs.
+    check(CelebrationEffect.allCases.count == 11, "all 11 celebration effects are registered")
+    check(Set(CelebrationEffect.allCases.map(\.rawValue)).count == CelebrationEffect.allCases.count,
+          "every celebration effect has a unique rawValue")
+    check(CelebrationEffect.allCases.allSatisfy { !$0.title.isEmpty },
+          "every celebration effect has a non-empty menu title")
+
+    let legacyEnabled = try! JSONDecoder().decode(PanelState.self, from: Data("{\"confettiOnComplete\":true}".utf8))
+    check(legacyEnabled.celebrationEffect == .fixed(.confetti) && legacyEnabled.confettiOnComplete,
+          "legacy panel.json with confettiOnComplete=true migrates cleanly to fixed confetti")
+    let corruptSelection = try! JSONDecoder().decode(
+        PanelState.self,
+        from: Data("{\"celebrationEffect\":\"nonexistent\",\"confettiOnComplete\":false}".utf8)
+    )
+    check(corruptSelection.celebrationEffect == .off, "unknown celebrationEffect string falls back safely to off")
+
+    for selection in [CelebrationSelection.off, .random] + CelebrationEffect.allCases.map(CelebrationSelection.fixed) {
+        var state = PanelState()
+        state.celebrationEffect = selection
+        let decoded = try! JSONDecoder().decode(PanelState.self, from: try! JSONEncoder().encode(state))
+        check(decoded.celebrationEffect == selection && decoded.confettiOnComplete == selection.isEnabled,
+              "celebrationEffect \(selection.rawValue) survives JSON round-trip")
+    }
+
+    var picker = CelebrationPicker()
+    check(picker.pick(for: .off, using: &rng) == nil, "picker returns nil when off")
+    check(picker.pick(for: .fixed(.fireworks), using: &rng) == .fireworks, "picker honors fixed effect")
+    var randomPicks: [CelebrationEffect] = []
+    for _ in 0..<40 {
+        if let picked = picker.pick(for: .random, using: &rng) {
+            randomPicks.append(picked)
+        }
+    }
+    check(randomPicks.count == 40, "random picker always yields an effect")
+    check(zip(randomPicks, randomPicks.dropFirst()).allSatisfy { $0 != $1 },
+          "random picker never repeats the same effect twice in a row")
+    check(Set(randomPicks).count >= 8, "random picker explores the celebration pool broadly")
+
+    let mascotOrigin = CGPoint(x: 320, y: 740)
+    for effect in CelebrationEffect.allCases {
+        let empty = CelebrationScene.make(effect: effect, in: .zero, origin: mascotOrigin, using: &rng)
+        check(empty.isEmpty && empty.totalDuration == 0, "\(effect.rawValue) emits empty scene on degenerate bounds")
+
+        let scene = CelebrationScene.make(effect: effect, in: screenSize, origin: mascotOrigin, using: &rng)
+        check(!scene.isEmpty && scene.effect == effect, "\(effect.rawValue) produces a non-empty scene")
+        check(scene.totalDuration >= 1.8 && scene.totalDuration <= 4.2,
+              "\(effect.rawValue) completes within 1.8–4.2 seconds (got \(scene.totalDuration))")
+
+        switch scene {
+        case .confetti:
+            break
+        case .fireworks(let s):
+            check(s.shells.count == FireworksSpec.shellCount && s.shells.allSatisfy { shell in
+                shell.sparks.count == FireworksSpec.sparksPerShell
+                    && shell.sparks.allSatisfy { $0.positions.allSatisfy { $0.x.isFinite && $0.y.isFinite } && $0.angles.count == $0.positions.count }
+            }, "fireworks emits balanced shells with finite spark trajectories")
+        case .meteorShower(let s):
+            check(s.meteors.count == MeteorShowerSpec.meteorCount && s.motes.count == MeteorShowerSpec.meteorCount * MeteorShowerSpec.motesPerMeteor,
+                  "meteor shower emits meteors and stardust motes")
+        case .bubbles(let s):
+            check(s.bubbles.count == BubblesSpec.bubbleCount && s.bubbles.allSatisfy { $0.positions.last!.y > $0.positions.first!.y },
+                  "bubbles rise upward across the display")
+        case .balloons(let s):
+            check(s.balloons.count == BalloonsSpec.balloonCount && s.balloons.allSatisfy {
+                $0.positions.last!.y > screenSize.height && $0.tiltAngles.count == $0.positions.count
+            }, "balloons float upward past the top edge with tilt keyframes")
+        case .starlightRain(let s):
+            check(s.stars.count == StarlightRainSpec.starCount && s.stars.allSatisfy {
+                ($0.points == 4 || $0.points == 5) && $0.positions.last!.y < $0.positions.first!.y
+            }, "starlight rain falls downward with 4- and 5-point stars")
+        case .aurora(let s):
+            check(s.bands.count == AuroraSpec.bandCount && s.motes.count == AuroraSpec.moteCount
+                  && s.bands.allSatisfy { $0.peakOpacity > 0 && $0.peakOpacity <= 0.65 },
+                  "aurora emits translucent bands and drifting motes")
+        case .pulseRings(let s):
+            check(s.rings.count == PulseRingsSpec.waveCount * PulseRingsSpec.ringsPerWave
+                  && s.rings.prefix(PulseRingsSpec.ringsPerWave).allSatisfy { $0.center == mascotOrigin },
+                  "pulse rings anchor the primary wave at the mascot origin when inside screen bounds")
+        case .streamers(let s):
+            let leftCount = s.ribbons.filter { $0.cannon == .bottomLeft }.count
+            let rightCount = s.ribbons.filter { $0.cannon == .bottomRight }.count
+            check(leftCount == StreamersSpec.ribbonsPerCannon && rightCount == StreamersSpec.ribbonsPerCannon
+                  && s.ribbons.allSatisfy { $0.points.count == StreamersSpec.pathSampleCount && $0.points.allSatisfy { $0.x.isFinite && $0.y.isFinite } },
+                  "streamers emit balanced curled ribbons from both bottom corners")
+        case .bouncyBalls(let s):
+            check(s.balls.count == BouncyBallsSpec.ballsPerSide * 2 && s.balls.allSatisfy { ball in
+                !ball.bounceFractions.isEmpty
+                    && ball.positions.allSatisfy { $0.x.isFinite && $0.y.isFinite && Double($0.y) >= ball.radius - 0.01 }
+            }, "bouncy balls bounce cleanly off the bottom edge without tunneling below floor")
+        case .sakuraPetals(let s):
+            check(s.petals.count == SakuraPetalsSpec.petalCount && s.petals.allSatisfy {
+                $0.positions.last!.x > $0.positions.first!.x && $0.positions.last!.y < $0.positions.first!.y
+            }, "sakura petals drift diagonally downward with the breeze")
+        }
+    }
 }
 
 print("\(checks - failures)/\(checks) checks passed")

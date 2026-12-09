@@ -27,7 +27,17 @@ public struct PanelState: Codable {
     public var badgeOpacityPercent = Self.defaultBadgeOpacityPercent
     public var minimized = false
     public var autoHide = false
-    public var confettiOnComplete = false
+    public var celebrationEffect: CelebrationSelection = .off
+    public var confettiOnComplete: Bool {
+        get { celebrationEffect.isEnabled }
+        set {
+            if newValue {
+                if !celebrationEffect.isEnabled { celebrationEffect = .random }
+            } else {
+                celebrationEffect = .off
+            }
+        }
+    }
     public var direction: PanelDirection = .topLeft
     /// Older manual-mode files stored the full panel, not the fixed mascot footprint.
     public var mascotAnchored = false
@@ -46,7 +56,10 @@ public struct PanelState: Codable {
         return value
     }
 
-    private enum CodingKeys: String, CodingKey { case visible, dogScalePercent, badgeOpacityPercent, minimized, autoHide, confettiOnComplete, direction, mascotAnchored, screen, left, top }
+    private enum CodingKeys: String, CodingKey {
+        case visible, dogScalePercent, badgeOpacityPercent, minimized, autoHide,
+             confettiOnComplete, celebrationEffect, direction, mascotAnchored, screen, left, top
+    }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -58,11 +71,32 @@ public struct PanelState: Codable {
             ?? Self.defaultBadgeOpacityPercent
         minimized = try values.decodeIfPresent(Bool.self, forKey: .minimized) ?? false
         autoHide = try values.decodeIfPresent(Bool.self, forKey: .autoHide) ?? false
-        confettiOnComplete = try values.decodeIfPresent(Bool.self, forKey: .confettiOnComplete) ?? false
+        let legacyConfetti = try values.decodeIfPresent(Bool.self, forKey: .confettiOnComplete) ?? false
+        if let savedEffect = (try? values.decodeIfPresent(CelebrationSelection.self, forKey: .celebrationEffect)) ?? nil {
+            celebrationEffect = savedEffect
+        } else {
+            celebrationEffect = legacyConfetti ? .fixed(.confetti) : .off
+        }
         direction = try values.decodeIfPresent(PanelDirection.self, forKey: .direction) ?? .topLeft
         mascotAnchored = try values.decodeIfPresent(Bool.self, forKey: .mascotAnchored) ?? false
         screen = try values.decodeIfPresent(UInt32.self, forKey: .screen)
         left = try values.decodeIfPresent(Double.self, forKey: .left)
         top = try values.decodeIfPresent(Double.self, forKey: .top)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(visible, forKey: .visible)
+        try container.encode(dogScalePercent, forKey: .dogScalePercent)
+        try container.encode(badgeOpacityPercent, forKey: .badgeOpacityPercent)
+        try container.encode(minimized, forKey: .minimized)
+        try container.encode(autoHide, forKey: .autoHide)
+        try container.encode(confettiOnComplete, forKey: .confettiOnComplete)
+        try container.encode(celebrationEffect, forKey: .celebrationEffect)
+        try container.encode(direction, forKey: .direction)
+        try container.encode(mascotAnchored, forKey: .mascotAnchored)
+        try container.encodeIfPresent(screen, forKey: .screen)
+        try container.encodeIfPresent(left, forKey: .left)
+        try container.encodeIfPresent(top, forKey: .top)
     }
 }
