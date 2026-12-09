@@ -13,6 +13,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private var toggleItem: NSMenuItem?
     private var autoHideItem: NSMenuItem?
+    private var confettiItem: NSMenuItem?
     private var dogScaleItem: NSMenuItem?
     private var badgeOpacityItem: NSMenuItem?
     private var timer: Timer?
@@ -78,6 +79,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         focusRunner.cancel()
         eventSource.stop()
         _ = eventSource.drain(timeout: 3)
+        panel.dismissTransientOverlays()
         panel.saveState()
         exit(0)
     }
@@ -124,6 +126,11 @@ final class AppController: NSObject, NSApplicationDelegate {
         autoHide.state = panel.isAutoHideEnabled ? .on : .off
         menu.addItem(autoHide)
         autoHideItem = autoHide
+        let confetti = NSMenuItem(title: "Confetti", action: #selector(toggleConfetti), keyEquivalent: "")
+        confetti.target = self
+        confetti.state = panel.isConfettiOnCompleteEnabled ? .on : .off
+        menu.addItem(confetti)
+        confettiItem = confetti
         let dogScale = NSMenuItem(title: "Dog scale: \(panel.dogScalePercent)%…", action: #selector(changeDogScale), keyEquivalent: "")
         dogScale.target = self
         menu.addItem(dogScale)
@@ -165,6 +172,11 @@ final class AppController: NSObject, NSApplicationDelegate {
     @objc private func toggleAutoHide() {
         panel.setAutoHide(!panel.isAutoHideEnabled)
         autoHideItem?.state = panel.isAutoHideEnabled ? .on : .off
+    }
+
+    @objc private func toggleConfetti() {
+        panel.setConfettiOnComplete(!panel.isConfettiOnCompleteEnabled, preview: true)
+        confettiItem?.state = panel.isConfettiOnCompleteEnabled ? .on : .off
     }
 
     @objc private func changeDogScale() {

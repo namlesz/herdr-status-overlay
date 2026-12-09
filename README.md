@@ -29,7 +29,7 @@ pi -e /absolute/path/to/herdr-status-overlay/integrations/pi-background-overlay.
 
 Hover over the expanded list and the dog points to it while a small marker pulses. The usual animations pause until the pointer leaves the list; STOP always takes priority. You can still drag the dog to move the overlay.
 
-After at least a minute away from Herdr, the dog greets you on return if the overlay is visible; if an agent is blocked, it points toward the list without hiding the STOP sign. During a pair scene, petting and greetings show small cues instead of replacing both dogs.
+After at least a minute away from Herdr, the dog greets you on return if the overlay is visible; if an agent is blocked, it points toward the list without hiding the STOP sign. During a pair scene, petting shows a small heart cue instead of replacing both dogs.
 
 When no agents are working or blocked, the dog holds a blue ball while Herdr reports any unread result. The overlay uses pointer events inside its own panel and whether Herdr is frontmost. It does not read the screen or keyboard. With Reduce Motion on, reactions use still poses.
 

@@ -894,5 +894,103 @@ do {
     check(model.snapshot()[0].problem == .failed(.timeout) && notifications == 2, "a stream failure reaches the UI")
 }
 
+// MARK: Confetti
+
+do {
+    let defaultState = PanelState()
+    check(!defaultState.confettiOnComplete, "confetti on completion is opt-in (off by default)")
+    let legacy = try! JSONDecoder().decode(PanelState.self, from: Data("{\"visible\":true,\"autoHide\":true}".utf8))
+    check(!legacy.confettiOnComplete, "legacy panel.json without confettiOnComplete decodes safely as false")
+    var enabledState = PanelState()
+    enabledState.confettiOnComplete = true
+    let roundTripped = try! JSONDecoder().decode(PanelState.self, from: try! JSONEncoder().encode(enabledState))
+    check(roundTripped.confettiOnComplete, "confettiOnComplete persists through JSON round-trip")
+
+    var confettiStore = Store(sources: [.local])
+    func confettiSnapshot(_ agents: [[String: Any]], at time: Double) -> [SectionView] {
+        confettiStore.succeed("local", generation: confettiStore.begin("local"),
+                              agents: parse(agents), now: seconds(time))
+        return confettiStore.view(now: seconds(time))
+    }
+
+    var trigger = ConfettiTrigger()
+    var views = confettiSnapshot([agent("p1", "working"), agent("p2", "working")], at: 1)
+    trigger.resetSeen(from: views)
+    check(!trigger.shouldFire(in: views, now: seconds(1), enabled: true, panelVisible: true, reduceMotion: false),
+          "baseline working state does not fire confetti")
+
+    // Fires once on fresh completion, even when another agent is blocked (STOP).
+    views = confettiSnapshot([agent("p1", "done"), agent("p2", "blocked")], at: 2)
+    check(trigger.shouldFire(in: views, now: seconds(2), enabled: true, panelVisible: true, reduceMotion: false),
+          "fresh completion fires confetti even when another agent is blocked")
+    check(!trigger.shouldFire(in: views, now: seconds(2.5), enabled: true, panelVisible: true, reduceMotion: false),
+          "unchanged completion does not re-fire confetti")
+
+    // Cooldown suppresses rapid back-to-back completion storms, then allows firing again after cooldown.
+    views = confettiSnapshot([agent("p1", "done"), agent("p2", "done")], at: 2.6)
+    check(!trigger.shouldFire(in: views, now: seconds(2.6), enabled: true, panelVisible: true, reduceMotion: false),
+          "completion within cooldown window is coalesced")
+    views = confettiSnapshot([agent("p1", "working"), agent("p2", "done")], at: 3.0)
+    _ = trigger.shouldFire(in: views, now: seconds(3.0), enabled: true, panelVisible: true, reduceMotion: false)
+    views = confettiSnapshot([agent("p1", "done"), agent("p2", "done")], at: 4.0)
+    check(trigger.shouldFire(in: views, now: seconds(4.0), enabled: true, panelVisible: true, reduceMotion: false),
+          "re-completing after cooldown fires a new confetti burst")
+
+    // Hidden panel, disabled toggle, and Reduce Motion suppress without replaying retroactively.
+    views = confettiSnapshot([agent("p1", "working"), agent("p2", "working")], at: 6.0)
+    _ = trigger.shouldFire(in: views, now: seconds(6.0), enabled: true, panelVisible: false, reduceMotion: false)
+    views = confettiSnapshot([agent("p1", "done"), agent("p2", "working")], at: 7.0)
+    check(!trigger.shouldFire(in: views, now: seconds(7.0), enabled: true, panelVisible: false, reduceMotion: false),
+          "hidden panel suppresses confetti")
+    check(!trigger.shouldFire(in: views, now: seconds(7.2), enabled: true, panelVisible: true, reduceMotion: false),
+          "showing the panel later does not replay a completion suppressed while hidden")
+
+    views = confettiSnapshot([agent("p1", "done"), agent("p2", "done")], at: 9.0)
+    check(!trigger.shouldFire(in: views, now: seconds(9.0), enabled: true, panelVisible: true, reduceMotion: true),
+          "Reduce Motion suppresses confetti")
+    check(!trigger.shouldFire(in: views, now: seconds(9.2), enabled: true, panelVisible: true, reduceMotion: false),
+          "turning off Reduce Motion does not replay a suppressed burst")
+
+    views = confettiSnapshot([agent("p1", "working"), agent("p2", "done")], at: 11.0)
+    _ = trigger.shouldFire(in: views, now: seconds(11.0), enabled: false, panelVisible: true, reduceMotion: false)
+    views = confettiSnapshot([agent("p1", "done"), agent("p2", "done")], at: 12.0)
+    check(!trigger.shouldFire(in: views, now: seconds(12.0), enabled: false, panelVisible: true, reduceMotion: false),
+          "disabled toggle suppresses confetti")
+    trigger.resetSeen(from: views)
+    check(!trigger.shouldFire(in: views, now: seconds(12.2), enabled: true, panelVisible: true, reduceMotion: false),
+          "enabling confetti mid-session never replays an existing completion")
+
+    // Physics sanity: balanced dual bottom-corner cannons, finite trajectories, upward launch, fade-out.
+    struct SeededRNG: RandomNumberGenerator {
+        var state: UInt64 = 0x5EED_C0FF_EE12_3456
+        mutating func next() -> UInt64 {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            return state
+        }
+    }
+    var rng = SeededRNG()
+    let screenSize = CGSize(width: 1512, height: 982)
+    let particles = ConfettiBurstSpec.makeParticles(in: screenSize, using: &rng)
+    let leftPieces = particles.filter { $0.cannon == .bottomLeft }
+    let rightPieces = particles.filter { $0.cannon == .bottomRight }
+    check(leftPieces.count == ConfettiBurstSpec.particlesPerCannon && rightPieces.count == ConfettiBurstSpec.particlesPerCannon,
+          "dual cannons emit balanced left and right particle counts")
+    check(particles.allSatisfy { piece in
+        piece.positions.count == ConfettiBurstSpec.positionSampleCount
+            && piece.positions.allSatisfy { $0.x.isFinite && $0.y.isFinite }
+            && piece.duration > 1.5 && piece.duration < 4.0
+            && piece.delay >= 0 && piece.delay <= 0.2
+            && piece.fadeStartFraction > 0.5 && piece.fadeStartFraction < 0.95
+            && piece.size.width > 0 && piece.size.height > 0
+    }, "all confetti particles have finite trajectories, valid timing and positive geometry")
+    check(leftPieces.allSatisfy { $0.positions.first!.x <= 25 && $0.positions[2].x > $0.positions.first!.x && $0.positions[2].y > $0.positions.first!.y },
+          "bottom-left cannon shoots inward and upward")
+    check(rightPieces.allSatisfy { $0.positions.first!.x >= screenSize.width - 25 && $0.positions[2].x < $0.positions.first!.x && $0.positions[2].y > $0.positions.first!.y },
+          "bottom-right cannon shoots inward and upward")
+    let totalDur = ConfettiBurstSpec.totalDuration(of: particles)
+    check(totalDur >= 2.1 && totalDur <= 3.2, "confetti burst completes within 2.1–3.2 seconds")
+    check(ConfettiBurstSpec.makeParticles(in: .zero, using: &rng).isEmpty, "degenerate display bounds emit no particles")
+}
+
 print("\(checks - failures)/\(checks) checks passed")
 exit(failures == 0 ? 0 : 1)

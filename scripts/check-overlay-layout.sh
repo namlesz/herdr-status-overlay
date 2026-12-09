@@ -9,6 +9,7 @@ if [ -f "$bin/OverlayCore.o" ]; then
 else
     set -- "$bin"/OverlayCore.build/*.o
 fi
-swiftc -I "$bin" -I "$bin/Modules" "$@" Sources/OverlayApp/PanelController.swift \
+swiftc -I "$bin" -I "$bin/Modules" "$@" Sources/OverlayApp/ConfettiOverlay.swift \
+    Sources/OverlayApp/PanelController.swift \
     scripts/check-overlay-layout.swift -o .build/check-overlay-layout
 .build/check-overlay-layout "$bin/HerdrStatusOverlay_OverlayApp.bundle"

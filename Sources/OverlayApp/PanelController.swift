@@ -172,8 +172,11 @@ private final class DogView: NSView {
             let shadow = NSShadow()
             shadow.shadowColor = NSColor.black
             shadow.shadowBlurRadius = 3
+            let color: NSColor = listCue == "♥"
+                ? NSColor(srgbRed: 0.96, green: 0.24, blue: 0.32, alpha: 1)
+                : .white
             (listCue as NSString).draw(at: NSPoint(x: 2, y: listCue == "↑" ? 70 : 2), withAttributes: [
-                .font: NSFont.systemFont(ofSize: 20, weight: .bold), .foregroundColor: NSColor.white, .shadow: shadow,
+                .font: NSFont.systemFont(ofSize: 20, weight: .bold), .foregroundColor: color, .shadow: shadow,
             ])
         }
         for phase in sleepPhases {
@@ -367,6 +370,8 @@ final class PanelController: NSObject, NSWindowDelegate {
     private weak var compactBadgeSpinner: CAShapeLayer?
     private var animationTimer: Timer?
     private var celebrationTimer: Timer?
+    private var confettiTrigger = ConfettiTrigger()
+    private let confetti = ConfettiOverlay()
     private var hover = AutoHideHover()
     private var hoverTimer: Timer?
     private var idleHideTimer: Timer?
@@ -427,6 +432,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         stairsTimer?.invalidate()
         animationTimer?.invalidate()
         celebrationTimer?.invalidate()
+        confetti.dismiss()
         hoverMonitors.forEach { NSEvent.removeMonitor($0) }
     }
 
@@ -434,6 +440,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     var isVisibilityEnabled: Bool { state.visible }
 
     var isAutoHideEnabled: Bool { state.autoHide }
+    var isConfettiOnCompleteEnabled: Bool { state.confettiOnComplete }
     var direction: PanelDirection { state.direction }
 
     func setDirection(_ direction: PanelDirection) {
@@ -477,6 +484,21 @@ final class PanelController: NSObject, NSWindowDelegate {
         updateHoverMonitoring()
         recordPosition()
         saveState()
+    }
+
+    func setConfettiOnComplete(_ enabled: Bool, preview: Bool = false) {
+        state.confettiOnComplete = enabled
+        confettiTrigger.resetSeen(from: rendered ?? [])
+        saveState()
+        if !enabled {
+            confetti.dismiss()
+        } else if preview {
+            confetti.fire(on: ConfettiOverlay.focusedScreen(fallback: currentScreen))
+        }
+    }
+
+    func dismissTransientOverlays() {
+        confetti.dismiss()
     }
 
     private var pointerInsidePanel: Bool {
@@ -540,6 +562,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     /// Never makes the panel key or activates the app.
     func setVisible(_ visible: Bool) {
         state.visible = visible
+        if !visible { confetti.dismiss() }
         updateVisibility()
         saveState()
     }
@@ -565,9 +588,21 @@ final class PanelController: NSObject, NSWindowDelegate {
             updateSections(sections, previous: previous)
         } else { rebuildContent() }
         updateVisibility()
+        if previous == nil {
+            confettiTrigger.resetSeen(from: sections)
+        } else if confettiTrigger.shouldFire(
+            in: sections,
+            now: MonotonicClock.now(),
+            enabled: state.confettiOnComplete,
+            panelVisible: state.visible,
+            reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        ) {
+            confetti.fire(on: ConfettiOverlay.focusedScreen(fallback: currentScreen))
+        }
     }
 
     @objc private func accessibilityDisplayChanged() {
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { confetti.dismiss() }
         updateCompactBadgeBackground()
         updateDogMood()
         updateVisibility()
@@ -929,7 +964,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         }
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let pairFrame = pairAnimation.frame(reduceMotion: reduceMotion)
-        var listCue: String? = pairFrame != nil && mood == .celebrating ? "✦" : nil
+        var listCue: String?
         defer { dog.listCue = listCue }
         if let reaction, panel.isVisible {
             let elapsed = uptime - reaction.startedAt
@@ -938,7 +973,6 @@ final class PanelController: NSObject, NSWindowDelegate {
                     listCue = state.direction.extendsUp ? "↑" : "↓"
                 } else if (reaction.cueOnly || pairFrame != nil) && mood != .celebrating {
                     if reaction.kind == .pet { listCue = "♥" }
-                    if reaction.kind == .greeting { listCue = "✦" }
                 }
             }
             let pairVisible = reaction.cueOnly || pairFrame != nil
@@ -1448,6 +1482,7 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     /// A disconnected monitor or resolution change moves the panel back into a visible area.
     @objc private func screensChanged() {
+        confetti.dismiss()
         guard let screen = NSScreen.screens.first(where: { $0.frame.intersects(panel.frame) })
                 ?? NSScreen.main ?? NSScreen.screens.first else { return }
         if updateMascotSize(for: screen.visibleFrame) { rebuildContent() }

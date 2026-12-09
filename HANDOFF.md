@@ -30,6 +30,10 @@ Dog assets pass (`154 dog assets match`) and `OverlaySelfCheck` assertions match
   - **Actively playing 8 keyframes + anchor locking**: `pair-chase` (`pair-chase-extra-sheet.png` with smooth front-3/4 Papillon turns) and `pair-hop` (`pair-hop-extra-sheet.png`).
   - **Staged / mitigated on 4 base frames (`af172c3`)**: `pair-tug` (`pair-tug-extra-sheet.png`) and `pair-fetch` (`pair-fetch-extra-sheet.png`) keep their mid assets in the repo, but playback (`PairActivity.tug` / `PairActivity.fetch`) and base PNGs (`pair-tug-1..3.png`, `pair-fetch-1..3.png`) were reverted to their original 4 stable cuts (`cycleDuration: 1.0`, `activityDuration: 4.0`) to eliminate live shaking until the mid frames are re-anchored (tracked by `shortcut:` comments in `MascotMood.swift` and `prepare-dog-assets.swift`).
   - Added deterministic anchor locking in `scripts/prepare-dog-assets.swift` for `pair-dig` (dirt mound), `pair-splash` (blue kiddie pool), `pair-enter` & `pair-exit` (stationary left cream dog paws), plus analytical non-clipping `transformClamped`.
+- **Opt-in full-screen confetti on agent completion**:
+  - Implemented `ConfettiTrigger` & `ConfettiBurstSpec` (`Sources/OverlayCore/Confetti.swift`), `PanelState.confettiOnComplete` (`false` by default), and dedicated click-through CoreAnimation `ConfettiOverlay` (`Sources/OverlayApp/ConfettiOverlay.swift`, dual bottom-corner cannons with damped air-drag arcs + 3D paper tumble, zero per-frame CPU timer).
+  - Status bar menu toggle `"Confetti"` fires a single preview burst on enable; targets the focused display (`NSScreen.main` fallback chain), fires even when another agent is `.blocked`, suppresses when panel is manually hidden (`state.visible == false`) or Reduce Motion is enabled, and coalesces burst storms via a 1.2 s cooldown.
+  - Covered by `OverlaySelfCheck` and headless `scripts/check-overlay-layout.swift`.
 - **Sequence & timer tightening (`af172c3`)**:
   - Removed unused `MascotSequence.id` from `MascotMood.swift` and `MascotReaction.swift`.
   - Replaced silent fallback clamping in `MascotSequence.init` with explicit `precondition`s (non-empty frames, matching positive weights, positive `cycleDuration`, `activityDuration >= cycleDuration`).
@@ -82,7 +86,6 @@ Dog assets pass (`154 dog assets match`) and `OverlaySelfCheck` assertions match
    - Generate 4 midpoints (`0→1` Papillon turning right, `1→2` trotting right, `2→3` Papillon trotting partially past right edge before disappearing cleanly into `pair-exit-3`). Keep cream dog paw-locked on left (`xMax: 300`).
 
 ### 5. Optional Polish, Feature Ideas & Cleanup
-- **Opt-in full-screen confetti on agent completion (optional feature idea)**: investigate adding an optional, toggleable setting (off by default or user-enabled) that launches a **full-screen confetti burst** whenever an agent finishes work (ensure click-through overlay window, multi-display / active-screen behavior, and Reduce Motion handling).
 - **`blocked`** (`Art/dog/blocked-extra-sheet.png`, optional): add a half-blink and clean tail wag without the baked-in motion-blur streaks on `blocked-3`.
 - **`stairs-climb` / `stairs-descend`** (optional): add 4 midpoints each if the 4-frame auto-hide staircase transition looks too steppy.
 - **Tempo tuning**: fine-tune `cycleDuration` / `weights` on any 8-frame scene after live visual review (purely in `Sources/OverlayCore/MascotMood.swift`).

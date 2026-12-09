@@ -541,6 +541,30 @@ struct OverlayLayoutCheck {
         controller.setDogScalePercent(301)
         require(controller.dogScalePercent == 200, "out-of-range programmatic scale leaves preference unchanged")
         controller.setDogScalePercent(100)
-        print("Overlay AppKit layout checks passed (four directions, dynamic badge, restoration, both scrollbar styles and edge dragging).")
+
+        // Confetti overlay window checks: click-through, transparent, non-activating, never displayed while hidden.
+        let confettiOverlay = Mirror(reflecting: controller).children.first { $0.label == "confetti" }!.value as! ConfettiOverlay
+        let confettiPanel = Mirror(reflecting: confettiOverlay).children.first { $0.label == "panel" }!.value as! NSPanel
+        require(confettiPanel.ignoresMouseEvents, "confetti panel is strictly click-through")
+        require(confettiPanel.styleMask.contains(.borderless) && confettiPanel.styleMask.contains(.nonactivatingPanel),
+                "confetti panel is borderless and non-activating")
+        require(!confettiPanel.isOpaque && confettiPanel.backgroundColor == .clear && !confettiPanel.hasShadow,
+                "confetti panel is fully transparent without a drop shadow")
+        require(confettiPanel.level == .statusBar, "confetti panel floats above normal windows and overlay cards")
+        require(confettiPanel.collectionBehavior.contains([.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .transient]),
+                "confetti panel spans full-screen spaces without entering window cycling")
+        require(!confettiPanel.isVisible && !confettiPanel.isKeyWindow, "confetti panel stays hidden at rest")
+        require(!controller.isConfettiOnCompleteEnabled, "confetti starts disabled by default")
+        controller.setConfettiOnComplete(true, preview: false)
+        require(controller.isConfettiOnCompleteEnabled && !confettiPanel.isVisible,
+                "enabling confetti programmatically without preview persists preference without showing a window")
+        try renderRows([agent("confetti-agent", "working", "working")])
+        try renderRows([agent("confetti-agent", "done", "finished")])
+        require(!confettiPanel.isVisible, "hidden overlay panel suppresses confetti on agent completion")
+        let restoredConfetti = PanelController(stateFile: url)
+        require(restoredConfetti.isConfettiOnCompleteEnabled, "confetti preference survives restart")
+        controller.setConfettiOnComplete(false, preview: false)
+
+        print("Overlay AppKit layout checks passed (four directions, dynamic badge, restoration, both scrollbar styles, edge dragging and confetti window).")
     }
 }

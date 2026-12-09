@@ -27,6 +27,7 @@ public struct PanelState: Codable {
     public var badgeOpacityPercent = Self.defaultBadgeOpacityPercent
     public var minimized = false
     public var autoHide = false
+    public var confettiOnComplete = false
     public var direction: PanelDirection = .topLeft
     /// Older manual-mode files stored the full panel, not the fixed mascot footprint.
     public var mascotAnchored = false
@@ -45,7 +46,7 @@ public struct PanelState: Codable {
         return value
     }
 
-    private enum CodingKeys: String, CodingKey { case visible, dogScalePercent, badgeOpacityPercent, minimized, autoHide, direction, mascotAnchored, screen, left, top }
+    private enum CodingKeys: String, CodingKey { case visible, dogScalePercent, badgeOpacityPercent, minimized, autoHide, confettiOnComplete, direction, mascotAnchored, screen, left, top }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -57,6 +58,7 @@ public struct PanelState: Codable {
             ?? Self.defaultBadgeOpacityPercent
         minimized = try values.decodeIfPresent(Bool.self, forKey: .minimized) ?? false
         autoHide = try values.decodeIfPresent(Bool.self, forKey: .autoHide) ?? false
+        confettiOnComplete = try values.decodeIfPresent(Bool.self, forKey: .confettiOnComplete) ?? false
         direction = try values.decodeIfPresent(PanelDirection.self, forKey: .direction) ?? .topLeft
         mascotAnchored = try values.decodeIfPresent(Bool.self, forKey: .mascotAnchored) ?? false
         screen = try values.decodeIfPresent(UInt32.self, forKey: .screen)
