@@ -6,25 +6,34 @@ import QuartzCore
 
 private final class OverlayPanel: NSPanel {
     var onCommandClick: (() -> Void)?
-    private var cmdClickStart: NSPoint?
+    private var cmdClick: (start: NSPoint, cancelled: Bool)?
 
     override func sendEvent(_ event: NSEvent) {
         switch event.type {
         case .leftMouseDown where event.modifierFlags.contains(.command):
             if contentView?.bounds.contains(event.locationInWindow) == true {
-                cmdClickStart = event.locationInWindow
+                cmdClick = (event.locationInWindow, false)
                 return
             }
-        case .leftMouseDragged where cmdClickStart != nil:
+        case .leftMouseDragged where cmdClick != nil:
+            if var state = cmdClick, !state.cancelled {
+                let dx = event.locationInWindow.x - state.start.x
+                let dy = event.locationInWindow.y - state.start.y
+                if dx * dx + dy * dy >= 16 {
+                    state.cancelled = true
+                    cmdClick = state
+                }
+            }
             return
-        case .leftMouseUp where cmdClickStart != nil:
-            cmdClickStart = nil
-            if contentView?.bounds.contains(event.locationInWindow) == true {
+        case .leftMouseUp where cmdClick != nil:
+            let state = cmdClick!
+            cmdClick = nil
+            if !state.cancelled, contentView?.bounds.contains(event.locationInWindow) == true {
                 onCommandClick?()
             }
             return
         case .rightMouseDown, .otherMouseDown:
-            cmdClickStart = nil
+            cmdClick = nil
         default:
             break
         }
@@ -353,11 +362,12 @@ private final class DogView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with event: NSEvent) { press = event }
     override func mouseDragged(with event: NSEvent) {
-        guard let start = press, !start.modifierFlags.contains(.command) else { return }
+        guard let start = press else { return }
         let dx = event.locationInWindow.x - start.locationInWindow.x
         let dy = event.locationInWindow.y - start.locationInWindow.y
         guard dx * dx + dy * dy >= 16 else { return }
         press = nil
+        guard !start.modifierFlags.contains(.command) else { return }
         onDragBegin?()
         window?.performDrag(with: start)
     }
@@ -365,7 +375,7 @@ private final class DogView: NSView {
         guard let start = press else { return }
         press = nil
         guard bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
-        if start.modifierFlags.contains(.command) || event.modifierFlags.contains(.command) {
+        if start.modifierFlags.contains(.command) {
             onQuickJump?()
         } else {
             onPet?()
@@ -376,6 +386,13 @@ private final class DogView: NSView {
         guard let onPet else { return false }
         onPet()
         return true
+    }
+    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+        guard let onQuickJump else { return nil }
+        return [NSAccessibilityCustomAction(name: "Open priority agent in Herdr") {
+            onQuickJump()
+            return true
+        }]
     }
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if newWindow == nil {

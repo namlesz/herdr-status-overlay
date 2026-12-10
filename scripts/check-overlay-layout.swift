@@ -694,17 +694,47 @@ struct OverlayLayoutCheck {
         require(quickJumpCalled == 1 && quickJumpRow?.key.paneID == "blk",
                 "Command-click on the overlay jumps to the highest-priority blocked agent")
 
+        // Command-drag beyond click slop cancels quick-jump while swallowing the paired release.
+        let dragStart = NSPoint(x: root.bounds.midX, y: root.bounds.midY)
+        let dragMoved = NSPoint(x: dragStart.x + 20, y: dragStart.y)
+        panel.sendEvent(NSEvent.mouseEvent(with: .leftMouseDown, location: dragStart, modifierFlags: [.command],
+                                           timestamp: 0, windowNumber: panel.windowNumber, context: nil,
+                                           eventNumber: 0, clickCount: 1, pressure: 0)!)
+        panel.sendEvent(NSEvent.mouseEvent(with: .leftMouseDragged, location: dragMoved, modifierFlags: [.command],
+                                           timestamp: 0, windowNumber: panel.windowNumber, context: nil,
+                                           eventNumber: 0, clickCount: 1, pressure: 0)!)
+        panel.sendEvent(NSEvent.mouseEvent(with: .leftMouseUp, location: dragMoved, modifierFlags: [.command],
+                                           timestamp: 0, windowNumber: panel.windowNumber, context: nil,
+                                           eventNumber: 0, clickCount: 1, pressure: 0)!)
+        require(quickJumpCalled == 1 && rowSelected == nil,
+                "Command-drag beyond click slop cancels quick-jump without leaking a click to rows")
+
+        // Pressing Command only on release does not trigger quick-jump on DogView (press-time rule).
+        let releaseCmdUp = NSEvent.mouseEvent(with: .leftMouseUp, location: dogLoc,
+                                              modifierFlags: [.command], timestamp: 0, windowNumber: panel.windowNumber, context: nil,
+                                              eventNumber: 0, clickCount: 1, pressure: 0)!
+        dog.mouseDown(with: plainDogDown)
+        dog.mouseUp(with: releaseCmdUp)
+        require(quickJumpCalled == 1, "Command pressed only on release does not hijack a plain pet click")
+
+        // VoiceOver custom action provides accessible priority-jump without making the panel key.
+        let customActions = dog.accessibilityCustomActions() ?? []
+        let jumpAction = customActions.first { $0.name == "Open priority agent in Herdr" }
+        require(jumpAction != nil && jumpAction?.handler?() == true && quickJumpCalled == 2
+                && quickJumpRow?.key.paneID == "blk" && !panel.isKeyWindow,
+                "VoiceOver exposes a named custom action for priority jump without activating the panel")
+
         controller.setAutoHide(true)
         try renderUI([agent("dun", "done", "ready"), agent("wrk", "working", "building")], at: baseT + seconds(100))
         root.layoutSubtreeIfNeeded()
         sendCmdClick(at: dog.convert(NSPoint(x: dog.bounds.midX, y: dog.bounds.midY), to: nil))
-        require(quickJumpCalled == 2 && quickJumpRow?.key.paneID == "dun",
+        require(quickJumpCalled == 3 && quickJumpRow?.key.paneID == "dun",
                 "Command-click jumps to unread done agent ahead of working when nothing is blocked")
 
         try renderUI([agent("idl", "idle", "quiet")], at: baseT + seconds(110))
         root.layoutSubtreeIfNeeded()
         sendCmdClick(at: dog.convert(NSPoint(x: dog.bounds.midX, y: dog.bounds.midY), to: nil))
-        require(quickJumpCalled == 3 && quickJumpRow == nil,
+        require(quickJumpCalled == 4 && quickJumpRow == nil,
                 "Command-click when idle still invokes quick-jump with nil row to activate Herdr")
 
         // Restore an active agent so compact badge exists for context menu and drag checks below.

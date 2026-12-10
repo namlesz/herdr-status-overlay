@@ -306,6 +306,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func populateControlMenu(_ menu: NSMenu) {
         menu.removeAllItems()
 
+        let hasPriority = SectionView.priorityRow(in: latestSections) != nil
+        let openHerdr = NSMenuItem(title: hasPriority ? "Open priority agent in Herdr" : "Open Herdr",
+                                   action: #selector(openPriorityAgent), keyEquivalent: "")
+        openHerdr.target = self
+        menu.addItem(openHerdr)
+        menu.addItem(.separator())
+
         let toggle = NSMenuItem(title: panel.isVisibilityEnabled ? "Hide panel" : "Show panel",
                                 action: #selector(toggle), keyEquivalent: "")
         toggle.target = self
@@ -402,6 +409,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuDidClose(_ menu: NSMenu) {
         panel.saveState()
+    }
+
+    @objc private func openPriorityAgent() {
+        quickJump(to: SectionView.priorityRow(in: latestSections))
     }
 
     @objc private func toggle() {

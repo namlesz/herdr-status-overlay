@@ -1239,6 +1239,56 @@ do {
     check(SectionView.priorityRow(in: prioStore.view(now: seconds(55))) == nil,
           "priorityRow returns nil when only idle panes exist so Cmd-click can just activate Herdr")
 
+    // Working recency, equal-timestamp tie-breaking, missing timestamps, and stale celebration vs newer unread transition.
+    var recencyStore = Store(sources: [.local])
+    recencyStore.succeed("local", generation: recencyStore.begin("local"), agents: parse([
+        agent("a-wrk-old", "working"),
+        agent("b-wrk-old", "working"),
+    ]), now: seconds(10))
+    check(SectionView.priorityRow(in: recencyStore.view(now: seconds(12)))?.key.paneID == "a-wrk-old",
+          "equal timestamps preserve the first rendered row")
+    recencyStore.succeed("local", generation: recencyStore.begin("local"), agents: parse([
+        agent("a-wrk-old", "working"),
+        agent("z-wrk-new", "working"),
+    ]), now: seconds(20))
+    check(SectionView.priorityRow(in: recencyStore.view(now: seconds(22)))?.key.paneID == "z-wrk-new",
+          "priorityRow picks the newest working pane when nothing is blocked or done")
+
+    // Stale completionEventAt (t10) must not lose to a pane from t30 when pane A becomes newly unread via turn at t40.
+    var staleDoneStore = Store(sources: [.local])
+    staleDoneStore.succeed("local", generation: staleDoneStore.begin("local"), agents: parse([
+        agent("pane-a", "working", seq: 1),
+        agent("pane-b", "idle", seq: 1),
+    ]), now: seconds(5))
+    staleDoneStore.succeed("local", generation: staleDoneStore.begin("local"), agents: parse([
+        agent("pane-a", "done", seq: 1),
+        agent("pane-b", "idle", seq: 1),
+    ]), now: seconds(10))
+    // Mark pane-a read (idle with herdr.seen = 1), keeping its older completionEventAt=10s in tracker.
+    var readA = agent("pane-a", "idle", seq: 1)
+    readA["labels"] = ["herdr.seen": "1"]
+    var readB = agent("pane-b", "idle", seq: 1)
+    readB["labels"] = ["herdr.seen": "1"]
+    staleDoneStore.succeed("local", generation: staleDoneStore.begin("local"), agents: parse([readA, readB]), now: seconds(20))
+    // Pane-b finishes at t30.
+    var doneB = agent("pane-b", "done", seq: 2)
+    doneB["labels"] = ["herdr.seen": "1"]
+    staleDoneStore.succeed("local", generation: staleDoneStore.begin("local"), agents: parse([readA, doneB]), now: seconds(30))
+    // Pane-a becomes unread via turn growth (idle, turn 2 > seen 1) at t40 without a new completion event.
+    var unreadA = agent("pane-a", "idle", seq: 2)
+    unreadA["labels"] = ["herdr.seen": "1"]
+    staleDoneStore.succeed("local", generation: staleDoneStore.begin("local"), agents: parse([unreadA, doneB]), now: seconds(40))
+    check(SectionView.priorityRow(in: staleDoneStore.view(now: seconds(42)))?.key.paneID == "pane-a",
+          "a newly unread turn transition outranks an older done pane even if an old completionEventAt lingered")
+
+    // Missing timestamps fall back deterministically to the first matching row.
+    let syntheticSection = SectionView(id: "local", label: "Local", counts: [.done: 2], stale: false, problem: nil, rows: [
+        RowView(sourceID: "local", key: AgentKey(paneID: "first"), status: .done, label: "A", place: nil, activity: nil, completionEventAt: nil),
+        RowView(sourceID: "local", key: AgentKey(paneID: "second"), status: .done, label: "B", place: nil, activity: nil, completionEventAt: nil),
+    ])
+    check(SectionView.priorityRow(in: [syntheticSection])?.key.paneID == "first",
+          "missing timestamps fall back cleanly to the first rendered row in the tier")
+
     // Auto-direction quadrant selection & gentle edge snapping
     let screenVis = CGRect(x: 0, y: 0, width: 1440, height: 900)
     check(PanelGeometry.automaticDirection(for: CGRect(x: 1300, y: 40, width: 112, height: 100), in: screenVis) == .topLeft,

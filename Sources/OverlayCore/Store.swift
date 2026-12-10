@@ -74,6 +74,16 @@ public struct SectionView: Equatable {
     /// Every agent as a row: blocked, working, finished, unknown, then idle; each group by place, name and key.
     public let rows: [RowView]
 
+    public init(id: String, label: String, counts: [DisplayStatus: Int]?, stale: Bool,
+                problem: Problem?, rows: [RowView]) {
+        self.id = id
+        self.label = label
+        self.counts = counts
+        self.stale = stale
+        self.problem = problem
+        self.rows = rows
+    }
+
     public static func isQuiet(_ sections: [SectionView]) -> Bool {
         !sections.isEmpty && sections.allSatisfy { section in
             !section.stale && section.rows.allSatisfy { $0.status == .idle }
@@ -104,8 +114,8 @@ public struct SectionView: Equatable {
             var bestTimestamp: UInt64 = 0
             var hasTimestamp = false
             for row in rows where row.status == candidate {
-                let timestamp = candidate == .done
-                    ? (row.completionEventAt ?? row.statusChangedAt)
+                let timestamp: UInt64? = candidate == .done
+                    ? [row.statusChangedAt, row.completionEventAt].compactMap { $0 }.max()
                     : row.statusChangedAt
                 if best == nil {
                     best = row
