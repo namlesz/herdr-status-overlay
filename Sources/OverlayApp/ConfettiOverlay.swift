@@ -111,24 +111,24 @@ final class ConfettiOverlay {
             return particles.map { makeConfettiLayer(for: $0, baseTime: baseTime) }
         case .fireworks(let fireworks):
             return makeFireworksLayers(for: fireworks, baseTime: baseTime)
-        case .meteorShower(let shower):
-            return makeMeteorShowerLayers(for: shower, baseTime: baseTime)
         case .bubbles(let bubbles):
             return makeBubblesLayers(for: bubbles, baseTime: baseTime)
-        case .balloons(let balloons):
-            return makeBalloonsLayers(for: balloons, baseTime: baseTime)
-        case .starlightRain(let rain):
-            return makeStarlightRainLayers(for: rain, baseTime: baseTime)
         case .aurora(let aurora):
             return makeAuroraLayers(for: aurora, baseTime: baseTime)
-        case .pulseRings(let pulse):
-            return makePulseRingsLayers(for: pulse, baseTime: baseTime)
-        case .streamers(let streamers):
-            return makeStreamersLayers(for: streamers, baseTime: baseTime)
+        case .cyberpunkGlitch(let glitch):
+            return makeCyberpunkGlitchLayers(for: glitch, baseTime: baseTime)
         case .bouncyBalls(let balls):
             return makeBouncyBallsLayers(for: balls, baseTime: baseTime)
         case .sakuraPetals(let petals):
             return makeSakuraPetalsLayers(for: petals, baseTime: baseTime)
+        case .embers(let embers):
+            return makeEmbersLayers(for: embers, baseTime: baseTime)
+        case .sunlitDust(let dust):
+            return makeSunlitDustLayers(for: dust, baseTime: baseTime)
+        case .autumnLeaves(let leaves):
+            return makeAutumnLeavesLayers(for: leaves, baseTime: baseTime)
+        case .pixelMotes(let motes):
+            return makePixelMotesLayers(for: motes, baseTime: baseTime)
         }
     }
 
@@ -139,6 +139,8 @@ final class ConfettiOverlay {
         layer.bounds = CGRect(origin: .zero, size: particle.size)
         layer.position = particle.positions.first ?? .zero
         layer.backgroundColor = cgColor(particle.color)
+        layer.borderWidth = 0.5
+        layer.borderColor = cgColor(darker(particle.color, by: 0.22), alpha: 0.45)
         switch particle.shape {
         case .ribbon:
             layer.cornerRadius = 1.5
@@ -151,7 +153,7 @@ final class ConfettiOverlay {
 
         let positionAnimation = CAKeyframeAnimation(keyPath: "position")
         positionAnimation.values = particle.positions.map { NSValue(point: $0) }
-        positionAnimation.calculationMode = .linear
+        positionAnimation.calculationMode = .cubic
 
         let transformAnimation = CAKeyframeAnimation(keyPath: "transform")
         transformAnimation.values = make3DTumbleKeyframes(
@@ -161,11 +163,25 @@ final class ConfettiOverlay {
         )
         transformAnimation.calculationMode = .linear
 
+        let peakOpacity = min(1.0, 0.72 + 0.28 * particle.depth)
         let opacityAnimation = CAKeyframeAnimation(keyPath: "opacity")
-        opacityAnimation.values = [0.0, 1.0, 1.0, 0.0]
+        opacityAnimation.values = [0.0, peakOpacity, peakOpacity, 0.0]
         opacityAnimation.keyTimes = [0.0, 0.04, NSNumber(value: particle.fadeStartFraction), 1.0]
 
-        let group = makeGroup([positionAnimation, transformAnimation, opacityAnimation],
+        var animations: [CAAnimation] = [positionAnimation, transformAnimation, opacityAnimation]
+
+        // Subtle specular glint as foil pieces catch the light during 3D paper tumble.
+        if particle.isFoil {
+            let base = cgColor(particle.color)
+            let glint = cgColor(lighter(particle.color, by: 0.68))
+            let shade = cgColor(darker(particle.color, by: 0.16))
+            let shimmer = CAKeyframeAnimation(keyPath: "backgroundColor")
+            shimmer.values = [base, glint, shade, base, glint, base]
+            shimmer.keyTimes = [0.0, 0.18, 0.36, 0.56, 0.76, 1.0]
+            animations.append(shimmer)
+        }
+
+        let group = makeGroup(animations,
                               duration: particle.duration,
                               beginTime: baseTime + particle.delay)
         layer.add(group, forKey: "confettiBurst")
@@ -177,15 +193,15 @@ final class ConfettiOverlay {
     private func makeFireworksLayers(for scene: FireworksScene, baseTime: CFTimeInterval) -> [CALayer] {
         var layers: [CALayer] = []
         for shell in scene.shells {
-            // Rising launch trail.
+            // Gently curved rising launch trail.
             let trail = CAShapeLayer()
             let path = CGMutablePath()
             path.move(to: shell.launchStart)
-            path.addLine(to: shell.burstCenter)
+            path.addQuadCurve(to: shell.burstCenter, control: shell.launchControl)
             trail.path = path
             trail.fillColor = nil
             trail.strokeColor = cgColor(lighter(shell.color, by: 0.45), alpha: 0.95)
-            trail.lineWidth = 2.6
+            trail.lineWidth = 2.4
             trail.lineCap = .round
             trail.shadowColor = cgColor(shell.color)
             trail.shadowRadius = 5
@@ -224,7 +240,7 @@ final class ConfettiOverlay {
             flash.endPoint = CGPoint(x: 1.0, y: 1.0)
             flash.colors = [
                 NSColor.white.withAlphaComponent(0.95).cgColor,
-                cgColor(shell.color, alpha: 0.65),
+                cgColor(shell.color, alpha: 0.62),
                 cgColor(shell.color, alpha: 0.0),
             ]
             flash.locations = [0.0, 0.42, 1.0]
@@ -242,7 +258,7 @@ final class ConfettiOverlay {
                       forKey: "coreFlash")
             layers.append(flash)
 
-            // Radial sparks.
+            // Radial sparks with unwrapped heading angles, velocity stretch, and out-of-sync twinkle.
             for spark in shell.sparks {
                 let piece = CALayer()
                 piece.bounds = CGRect(x: 0, y: 0, width: spark.length, height: spark.thickness)
@@ -251,27 +267,54 @@ final class ConfettiOverlay {
                 piece.backgroundColor = cgColor(spark.color)
                 piece.shadowColor = cgColor(spark.color)
                 piece.shadowRadius = 4
-                piece.shadowOpacity = 0.85
+                piece.shadowOpacity = 0.82
                 piece.shadowOffset = .zero
                 piece.opacity = 0
 
                 let pos = CAKeyframeAnimation(keyPath: "position")
                 pos.values = spark.positions.map { NSValue(point: $0) }
-                pos.calculationMode = .linear
+                pos.calculationMode = .cubic
 
                 let rot = CAKeyframeAnimation(keyPath: "transform.rotation.z")
                 rot.values = spark.angles
                 rot.calculationMode = .linear
 
                 let scaleX = CAKeyframeAnimation(keyPath: "transform.scale.x")
-                scaleX.values = [0.35, 1.15, 0.9, 0.45]
-                scaleX.keyTimes = [0.0, 0.14, 0.65, 1.0]
+                scaleX.values = spark.speedScales
+                scaleX.calculationMode = .linear
 
+                // Cooling color shift: incandescent white-hot flash right after burst -> spark hue.
+                let colorShift = CAKeyframeAnimation(keyPath: "backgroundColor")
+                colorShift.values = [
+                    NSColor.white.cgColor,
+                    cgColor(lighter(spark.color, by: 0.45)),
+                    cgColor(spark.color),
+                    cgColor(spark.color),
+                ]
+                colorShift.keyTimes = [0.0, 0.12, 0.28, 1.0]
+
+                // Per-spark staggered crackle/twinkle driven by `spark.twinklePhase`.
+                let twinkleSamples = 11
+                var opacities: [Double] = []
+                opacities.reserveCapacity(twinkleSamples)
+                for step in 0..<twinkleSamples {
+                    let u = Double(step) / Double(twinkleSamples - 1)
+                    if step == 0 || step == twinkleSamples - 1 {
+                        opacities.append(0.0)
+                    } else if u < 0.48 {
+                        opacities.append(1.0)
+                    } else {
+                        let tail = (u - 0.48) / 0.52
+                        let envelope = max(0.0, 1.0 - tail)
+                        let pulse = 0.65 + 0.35 * sin(tail * 4.5 * .pi + spark.twinklePhase)
+                        opacities.append(min(1.0, envelope * (0.45 + 0.75 * pulse)))
+                    }
+                }
                 let opacity = CAKeyframeAnimation(keyPath: "opacity")
-                opacity.values = [0.0, 1.0, 1.0, 0.55, 0.92, 0.35, 0.0]
-                opacity.keyTimes = [0.0, 0.05, 0.52, 0.66, 0.78, 0.90, 1.0]
+                opacity.values = opacities
+                opacity.keyTimes = evenKeyTimes(count: twinkleSamples)
 
-                piece.add(makeGroup([pos, rot, scaleX, opacity],
+                piece.add(makeGroup([pos, rot, scaleX, colorShift, opacity],
                                     duration: spark.duration,
                                     beginTime: baseTime + spark.delay),
                           forKey: "fireworkSpark")
@@ -281,95 +324,7 @@ final class ConfettiOverlay {
         return layers
     }
 
-    // MARK: - 3. Meteor Shower
-
-    private func makeMeteorShowerLayers(for scene: MeteorShowerScene, baseTime: CFTimeInterval) -> [CALayer] {
-        var layers: [CALayer] = []
-
-        for meteor in scene.meteors {
-            let container = CALayer()
-            let headSize = meteor.thickness * 3.4
-            let width = meteor.tailLength + headSize * 0.5
-            let height = max(headSize, meteor.thickness * 2)
-            container.bounds = CGRect(x: 0, y: 0, width: width, height: height)
-            container.anchorPoint = CGPoint(x: 0.92, y: 0.5)
-            container.position = meteor.start
-            container.transform = CATransform3DMakeRotation(CGFloat(meteor.angle), 0, 0, 1)
-            container.opacity = 0
-
-            let tail = CAGradientLayer()
-            tail.frame = CGRect(x: 0, y: (height - meteor.thickness) / 2,
-                                width: meteor.tailLength, height: meteor.thickness)
-            tail.cornerRadius = meteor.thickness / 2
-            tail.startPoint = CGPoint(x: 0, y: 0.5)
-            tail.endPoint = CGPoint(x: 1, y: 0.5)
-            tail.colors = [
-                cgColor(meteor.color, alpha: 0.0),
-                cgColor(meteor.color, alpha: 0.38),
-                cgColor(lighter(meteor.color, by: 0.35), alpha: 0.92),
-                NSColor.white.cgColor,
-            ]
-            tail.locations = [0.0, 0.42, 0.82, 1.0]
-            container.addSublayer(tail)
-
-            let head = CAShapeLayer()
-            head.bounds = CGRect(x: 0, y: 0, width: headSize, height: headSize)
-            head.position = CGPoint(x: meteor.tailLength, y: height / 2)
-            head.path = starPath(points: 4, outerRadius: headSize / 2, innerRatio: 0.28)
-            head.fillColor = NSColor.white.cgColor
-            head.shadowColor = cgColor(meteor.color)
-            head.shadowRadius = 6
-            head.shadowOpacity = 0.95
-            head.shadowOffset = .zero
-            container.addSublayer(head)
-
-            let pos = CABasicAnimation(keyPath: "position")
-            pos.fromValue = NSValue(point: meteor.start)
-            pos.toValue = NSValue(point: meteor.end)
-            pos.timingFunction = CAMediaTimingFunction(name: .easeOut)
-
-            let opacity = CAKeyframeAnimation(keyPath: "opacity")
-            opacity.values = [0.0, 1.0, 1.0, 0.0]
-            opacity.keyTimes = [0.0, 0.12, 0.72, 1.0]
-
-            container.add(makeGroup([pos, opacity], duration: meteor.duration, beginTime: baseTime + meteor.delay),
-                          forKey: "meteorStreak")
-            layers.append(container)
-        }
-
-        for mote in scene.motes {
-            let dot = CAShapeLayer()
-            dot.bounds = CGRect(x: 0, y: 0, width: mote.size * 2, height: mote.size * 2)
-            dot.position = mote.start
-            dot.path = starPath(points: 4, outerRadius: mote.size, innerRatio: 0.34)
-            dot.fillColor = cgColor(lighter(mote.color, by: 0.35))
-            dot.shadowColor = cgColor(mote.color)
-            dot.shadowRadius = 3
-            dot.shadowOpacity = 0.85
-            dot.shadowOffset = .zero
-            dot.opacity = 0
-
-            let pos = CABasicAnimation(keyPath: "position")
-            pos.fromValue = NSValue(point: mote.start)
-            pos.toValue = NSValue(point: mote.end)
-
-            let opacity = CAKeyframeAnimation(keyPath: "opacity")
-            opacity.values = [0.0, 0.95, 0.42, 0.85, 0.0]
-            opacity.keyTimes = [0.0, 0.15, 0.48, 0.74, 1.0]
-
-            let scale = CAKeyframeAnimation(keyPath: "transform.scale")
-            scale.values = [0.4, 1.05, 0.75, 0.95, 0.2]
-            scale.keyTimes = [0.0, 0.18, 0.5, 0.76, 1.0]
-
-            dot.add(makeGroup([pos, opacity, scale], duration: mote.duration, beginTime: baseTime + mote.delay),
-                    forKey: "stardustMote")
-            layers.append(dot)
-        }
-
-        return layers
-    }
-
-    // MARK: - 4. Soap Bubbles
+    // MARK: - 3. Soap Bubbles
 
     private func makeBubblesLayers(for scene: BubblesScene, baseTime: CFTimeInterval) -> [CALayer] {
         var layers: [CALayer] = []
@@ -379,15 +334,33 @@ final class ConfettiOverlay {
             let layer = CALayer()
             layer.bounds = CGRect(x: 0, y: 0, width: d, height: d)
             layer.cornerRadius = d / 2
+            layer.masksToBounds = true
             layer.position = bubble.positions.first ?? .zero
-            layer.backgroundColor = cgColor(bubble.color, alpha: 0.22)
             layer.borderWidth = max(1.4, d * 0.045)
-            layer.borderColor = cgColor(lighter(bubble.color, by: 0.42), alpha: 0.82)
-            layer.shadowColor = cgColor(bubble.color)
-            layer.shadowRadius = 4
-            layer.shadowOpacity = 0.30
-            layer.shadowOffset = .zero
+            layer.borderColor = cgColor(darker(bubble.color, by: 0.12), alpha: 0.72)
             layer.opacity = 0
+
+            // Translucent iridescent soap-film gradient (clear center, dual-hue sheen at rim).
+            let film = CAGradientLayer()
+            film.frame = layer.bounds
+            film.startPoint = CGPoint(x: 0.12, y: 0.88)
+            film.endPoint = CGPoint(x: 0.88, y: 0.12)
+            film.colors = [
+                cgColor(lighter(bubble.color, by: 0.30), alpha: 0.34),
+                cgColor(bubble.color, alpha: 0.08),
+                cgColor(bubble.accentColor, alpha: 0.30),
+            ]
+            film.locations = [0.0, 0.50, 1.0]
+            layer.addSublayer(film)
+
+            // Crisp inner rim highlight so bubbles remain legible on light and dark wallpapers.
+            let rim = CAShapeLayer()
+            rim.frame = layer.bounds
+            rim.path = CGPath(ellipseIn: layer.bounds.insetBy(dx: 1.5, dy: 1.5), transform: nil)
+            rim.fillColor = nil
+            rim.strokeColor = NSColor.white.withAlphaComponent(0.55).cgColor
+            rim.lineWidth = 1.0
+            layer.addSublayer(rim)
 
             // Upper-left glossy specular arc.
             let gloss = CAShapeLayer()
@@ -399,7 +372,7 @@ final class ConfettiOverlay {
                              clockwise: false)
             gloss.path = glossPath
             gloss.fillColor = nil
-            gloss.strokeColor = NSColor.white.withAlphaComponent(0.82).cgColor
+            gloss.strokeColor = NSColor.white.withAlphaComponent(0.86).cgColor
             gloss.lineWidth = max(1.6, d * 0.065)
             gloss.lineCap = .round
             layer.addSublayer(gloss)
@@ -410,20 +383,43 @@ final class ConfettiOverlay {
             glint.bounds = CGRect(x: 0, y: 0, width: glintSize, height: glintSize)
             glint.cornerRadius = glintSize / 2
             glint.position = CGPoint(x: d * 0.70, y: d * 0.28)
-            glint.backgroundColor = NSColor.white.withAlphaComponent(0.55).cgColor
+            glint.backgroundColor = NSColor.white.withAlphaComponent(0.62).cgColor
             layer.addSublayer(glint)
 
             let pos = CAKeyframeAnimation(keyPath: "position")
             pos.values = bubble.positions.map { NSValue(point: $0) }
-            pos.calculationMode = .linear
+            pos.calculationMode = .cubic
+
+            // Per-bubble organic jelly wobble driven by `bubble.wobbleCycles` and `bubble.wobblePhase`.
+            let wobbleSamples = 14
+            var wobbleTimes: [NSNumber] = []
+            var scaleXs: [Double] = []
+            var scaleYs: [Double] = []
+            wobbleTimes.reserveCapacity(wobbleSamples)
+            scaleXs.reserveCapacity(wobbleSamples)
+            scaleYs.reserveCapacity(wobbleSamples)
+            for step in 0..<wobbleSamples {
+                if step == wobbleSamples - 1 {
+                    wobbleTimes.append(1.0)
+                    scaleXs.append(1.24)
+                    scaleYs.append(1.24)
+                } else {
+                    let frac = (Double(step) / Double(wobbleSamples - 2)) * bubble.popFraction
+                    let grow = min(1.0, 0.76 + frac * 1.8)
+                    let wobble = 0.048 * sin(frac * bubble.wobbleCycles * 2.0 * .pi + bubble.wobblePhase)
+                    wobbleTimes.append(NSNumber(value: frac))
+                    scaleXs.append(grow * (1.0 + wobble))
+                    scaleYs.append(grow * (1.0 - wobble))
+                }
+            }
 
             let scaleX = CAKeyframeAnimation(keyPath: "transform.scale.x")
-            scaleX.values = [0.78, 1.04, 0.96, 1.03, 0.97, 1.24]
-            scaleX.keyTimes = [0.0, 0.16, 0.40, 0.64, NSNumber(value: bubble.popFraction), 1.0]
+            scaleX.values = scaleXs
+            scaleX.keyTimes = wobbleTimes
 
             let scaleY = CAKeyframeAnimation(keyPath: "transform.scale.y")
-            scaleY.values = [0.78, 0.96, 1.04, 0.97, 1.03, 1.24]
-            scaleY.keyTimes = [0.0, 0.16, 0.40, 0.64, NSNumber(value: bubble.popFraction), 1.0]
+            scaleY.values = scaleYs
+            scaleY.keyTimes = wobbleTimes
 
             let opacity = CAKeyframeAnimation(keyPath: "opacity")
             opacity.values = [0.0, 0.92, 0.92, 0.98, 0.0]
@@ -435,228 +431,139 @@ final class ConfettiOverlay {
                       forKey: "bubbleRise")
             layers.append(layer)
 
-            // Crisp pop ring at the final bubble location.
+            // Crisp rotated pop ring + radial micro-droplet burst right as the bubble reaches its final pop point.
             if let popPoint = bubble.positions.last {
+                let popBegin = baseTime + bubble.delay + bubble.duration
+
                 let ring = CAShapeLayer()
-                let ringDiameter = d * 1.35
+                let ringDiameter = d * 1.32
                 ring.bounds = CGRect(x: 0, y: 0, width: ringDiameter, height: ringDiameter)
                 ring.position = popPoint
                 ring.path = CGPath(ellipseIn: ring.bounds.insetBy(dx: 2, dy: 2), transform: nil)
                 ring.fillColor = nil
-                ring.strokeColor = cgColor(lighter(bubble.color, by: 0.48), alpha: 0.90)
-                ring.lineWidth = 1.8
-                ring.lineDashPattern = [NSNumber(value: Double(d * 0.20)), NSNumber(value: Double(d * 0.16))]
+                ring.strokeColor = cgColor(lighter(bubble.color, by: 0.36), alpha: 0.86)
+                ring.lineWidth = 1.6
+                ring.lineDashPattern = [NSNumber(value: Double(d * 0.18)), NSNumber(value: Double(d * 0.18))]
+                ring.transform = CATransform3DMakeRotation(CGFloat(bubble.popRotation), 0, 0, 1)
                 ring.opacity = 0
 
                 let popScale = CABasicAnimation(keyPath: "transform.scale")
-                popScale.fromValue = 0.75
+                popScale.fromValue = 0.92
                 popScale.toValue = 1.38
                 popScale.timingFunction = CAMediaTimingFunction(name: .easeOut)
 
                 let popOpacity = CAKeyframeAnimation(keyPath: "opacity")
-                popOpacity.values = [0.0, 0.85, 0.0]
+                popOpacity.values = [0.0, 0.80, 0.0]
                 popOpacity.keyTimes = [0.0, 0.25, 1.0]
 
-                ring.add(makeGroup([popScale, popOpacity],
-                                   duration: 0.22,
-                                   beginTime: baseTime + bubble.delay + bubble.duration * bubble.popFraction),
+                ring.add(makeGroup([popScale, popOpacity], duration: 0.22, beginTime: popBegin),
                          forKey: "bubblePop")
                 layers.append(ring)
+
+                let dropletCount = 5
+                for dropIndex in 0..<dropletCount {
+                    let angle = bubble.popRotation + (Double(dropIndex) / Double(dropletCount)) * (2.0 * .pi)
+                    let startR = Double(d) * 0.48
+                    let endR = Double(d) * 0.88
+                    let dropSize = max(2.2, d * 0.075)
+                    let drop = CALayer()
+                    drop.bounds = CGRect(x: 0, y: 0, width: dropSize, height: dropSize)
+                    drop.cornerRadius = dropSize / 2
+                    let startPt = CGPoint(x: popPoint.x + cos(angle) * startR, y: popPoint.y + sin(angle) * startR)
+                    let endPt = CGPoint(x: popPoint.x + cos(angle) * endR, y: popPoint.y + sin(angle) * endR - 4.0)
+                    drop.position = startPt
+                    drop.backgroundColor = cgColor(lighter(bubble.accentColor, by: 0.45), alpha: 0.90)
+                    drop.opacity = 0
+
+                    let dropPos = CABasicAnimation(keyPath: "position")
+                    dropPos.fromValue = NSValue(point: startPt)
+                    dropPos.toValue = NSValue(point: endPt)
+                    dropPos.timingFunction = CAMediaTimingFunction(name: .easeOut)
+
+                    let dropScale = CABasicAnimation(keyPath: "transform.scale")
+                    dropScale.fromValue = 1.0
+                    dropScale.toValue = 0.25
+
+                    let dropOpacity = CAKeyframeAnimation(keyPath: "opacity")
+                    dropOpacity.values = [0.0, 0.90, 0.0]
+                    dropOpacity.keyTimes = [0.0, 0.20, 1.0]
+
+                    drop.add(makeGroup([dropPos, dropScale, dropOpacity], duration: 0.24, beginTime: popBegin),
+                             forKey: "bubbleDroplet")
+                    layers.append(drop)
+                }
             }
         }
 
         return layers
     }
 
-    // MARK: - 5. Party Balloons
-
-    private func makeBalloonsLayers(for scene: BalloonsScene, baseTime: CFTimeInterval) -> [CALayer] {
-        var layers: [CALayer] = []
-
-        for balloon in scene.balloons {
-            let bw = CGFloat(balloon.size.width)
-            let bh = CGFloat(balloon.size.height)
-            let stringLen = CGFloat(balloon.stringLength)
-            let totalH = bh + stringLen + 6
-
-            let container = CALayer()
-            container.bounds = CGRect(x: 0, y: 0, width: bw + 10, height: totalH)
-            container.position = balloon.positions.first ?? .zero
-            container.opacity = 0
-
-            let midX = container.bounds.midX
-            let bodyBottom = stringLen + 4
-
-            // Wavy hanging string.
-            let stringLayer = CAShapeLayer()
-            let sPath = CGMutablePath()
-            sPath.move(to: CGPoint(x: midX, y: bodyBottom))
-            sPath.addCurve(to: CGPoint(x: midX, y: 2),
-                           control1: CGPoint(x: midX + 6, y: bodyBottom * 0.66),
-                           control2: CGPoint(x: midX - 6, y: bodyBottom * 0.33))
-            stringLayer.path = sPath
-            stringLayer.fillColor = nil
-            stringLayer.strokeColor = NSColor.white.withAlphaComponent(0.72).cgColor
-            stringLayer.lineWidth = 1.3
-            stringLayer.lineCap = .round
-            stringLayer.shadowColor = NSColor.black.cgColor
-            stringLayer.shadowRadius = 1.2
-            stringLayer.shadowOpacity = 0.35
-            stringLayer.shadowOffset = .zero
-            container.addSublayer(stringLayer)
-
-            // Tiny knot under balloon.
-            let knot = CAShapeLayer()
-            let kPath = CGMutablePath()
-            kPath.move(to: CGPoint(x: midX, y: bodyBottom + 2))
-            kPath.addLine(to: CGPoint(x: midX - 4, y: bodyBottom - 3))
-            kPath.addLine(to: CGPoint(x: midX + 4, y: bodyBottom - 3))
-            kPath.closeSubpath()
-            knot.path = kPath
-            knot.fillColor = cgColor(darker(balloon.color, by: 0.14), alpha: 0.95)
-            container.addSublayer(knot)
-
-            // Smooth tapered balloon body.
-            let body = CAShapeLayer()
-            let bodyRect = CGRect(x: midX - bw / 2, y: bodyBottom, width: bw, height: bh)
-            body.path = balloonBodyPath(in: bodyRect)
-            body.fillColor = cgColor(balloon.color, alpha: 0.92)
-            body.strokeColor = cgColor(darker(balloon.color, by: 0.18), alpha: 0.85)
-            body.lineWidth = 1.2
-            body.shadowColor = NSColor.black.cgColor
-            body.shadowRadius = 4
-            body.shadowOpacity = 0.18
-            body.shadowOffset = CGSize(width: 0, height: -2)
-            container.addSublayer(body)
-
-            // Specular glossy highlight inside upper-left of balloon.
-            let shine = CAShapeLayer()
-            let shinePath = CGMutablePath()
-            shinePath.move(to: CGPoint(x: bodyRect.minX + bw * 0.24, y: bodyRect.minY + bh * 0.56))
-            shinePath.addQuadCurve(
-                to: CGPoint(x: bodyRect.minX + bw * 0.38, y: bodyRect.minY + bh * 0.84),
-                control: CGPoint(x: bodyRect.minX + bw * 0.20, y: bodyRect.minY + bh * 0.76)
-            )
-            shine.path = shinePath
-            shine.fillColor = nil
-            shine.strokeColor = NSColor.white.withAlphaComponent(0.58).cgColor
-            shine.lineWidth = max(2.2, bw * 0.08)
-            shine.lineCap = .round
-            container.addSublayer(shine)
-
-            let pos = CAKeyframeAnimation(keyPath: "position")
-            pos.values = balloon.positions.map { NSValue(point: $0) }
-            pos.calculationMode = .linear
-
-            let tilt = CAKeyframeAnimation(keyPath: "transform.rotation.z")
-            tilt.values = balloon.tiltAngles
-            tilt.calculationMode = .linear
-
-            let opacity = CAKeyframeAnimation(keyPath: "opacity")
-            opacity.values = [0.0, 1.0, 1.0, 0.0]
-            opacity.keyTimes = [0.0, 0.06, 0.86, 1.0]
-
-            container.add(makeGroup([pos, tilt, opacity],
-                                    duration: balloon.duration,
-                                    beginTime: baseTime + balloon.delay),
-                          forKey: "balloonFloat")
-            layers.append(container)
-        }
-
-        return layers
-    }
-
-    // MARK: - 6. Starlight Rain
-
-    private func makeStarlightRainLayers(for scene: StarlightRainScene, baseTime: CFTimeInterval) -> [CALayer] {
-        var layers: [CALayer] = []
-
-        for star in scene.stars {
-            let s = CGFloat(star.size)
-            let layer = CAShapeLayer()
-            layer.bounds = CGRect(x: 0, y: 0, width: s, height: s)
-            layer.position = star.positions.first ?? .zero
-            layer.path = starPath(points: star.points, outerRadius: s / 2, innerRatio: star.points == 4 ? 0.32 : 0.44)
-            layer.fillColor = cgColor(star.color)
-            layer.strokeColor = cgColor(darker(star.color, by: 0.22), alpha: 0.70)
-            layer.lineWidth = 0.8
-            layer.shadowColor = cgColor(star.color)
-            layer.shadowRadius = 4.5
-            layer.shadowOpacity = 0.75
-            layer.shadowOffset = .zero
-            layer.opacity = 0
-
-            let pos = CAKeyframeAnimation(keyPath: "position")
-            pos.values = star.positions.map { NSValue(point: $0) }
-            pos.calculationMode = .linear
-
-            let transform = CAKeyframeAnimation(keyPath: "transform")
-            transform.values = make3DTumbleKeyframes(
-                duration: star.duration,
-                initialAngles: (x: 0, y: 0, z: star.initialRotation),
-                angularVelocity: (x: 0.4, y: star.spinYVelocity, z: star.spinZVelocity)
-            )
-            transform.calculationMode = .linear
-
-            let minOp = star.twinkleMinOpacity
-            let opacity = CAKeyframeAnimation(keyPath: "opacity")
-            opacity.values = [0.0, 1.0, minOp, 1.0, minOp, 0.95, 0.0]
-            opacity.keyTimes = [0.0, 0.08, 0.28, 0.48, 0.68, 0.82, 1.0]
-
-            layer.add(makeGroup([pos, transform, opacity],
-                                duration: star.duration,
-                                beginTime: baseTime + star.delay),
-                      forKey: "starRain")
-            layers.append(layer)
-        }
-
-        return layers
-    }
-
-    // MARK: - 7. Aurora
+    // MARK: - 4. Aurora
 
     private func makeAuroraLayers(for scene: AuroraScene, baseTime: CFTimeInterval) -> [CALayer] {
         var layers: [CALayer] = []
 
-        for band in scene.bands {
-            let glow = CAGradientLayer()
-            glow.type = .radial
-            glow.bounds = CGRect(origin: .zero, size: band.size)
-            glow.position = band.startPosition
-            glow.startPoint = CGPoint(x: 0.5, y: 0.5)
-            glow.endPoint = CGPoint(x: 1.0, y: 1.0)
-            let c0 = band.colors.first ?? ConfettiColor(red: 0.2, green: 0.85, blue: 0.7)
-            let c1 = band.colors.last ?? c0
-            glow.colors = [
-                cgColor(c0, alpha: 0.88),
-                cgColor(c1, alpha: 0.46),
-                cgColor(c1, alpha: 0.12),
-                cgColor(c1, alpha: 0.0),
+        // Vertical shimmering aurora curtains with feathered horizontal edges (no hard box seams).
+        for curtain in scene.curtains {
+            let ray = CAGradientLayer()
+            ray.bounds = CGRect(origin: .zero, size: curtain.size)
+            ray.position = curtain.startPosition
+            ray.startPoint = CGPoint(x: 0.5, y: 0.0)
+            ray.endPoint = CGPoint(x: 0.5, y: 1.0)
+            ray.colors = [
+                cgColor(curtain.bottomColor, alpha: 0.0),
+                cgColor(curtain.bottomColor, alpha: 0.92),
+                cgColor(curtain.topColor, alpha: 0.56),
+                cgColor(curtain.topColor, alpha: 0.14),
+                cgColor(curtain.topColor, alpha: 0.0),
             ]
-            glow.locations = [0.0, 0.42, 0.76, 1.0]
-            glow.transform = CATransform3DMakeRotation(CGFloat(band.rotation), 0, 0, 1)
-            glow.opacity = 0
+            ray.locations = [0.0, 0.22, 0.54, 0.84, 1.0]
+            ray.transform = CATransform3DMakeRotation(CGFloat(curtain.tilt), 0, 0, 1)
+            ray.opacity = 0
+
+            let softMask = CAGradientLayer()
+            softMask.frame = ray.bounds
+            softMask.startPoint = CGPoint(x: 0.0, y: 0.5)
+            softMask.endPoint = CGPoint(x: 1.0, y: 0.5)
+            softMask.colors = [
+                NSColor.clear.cgColor,
+                NSColor.white.withAlphaComponent(0.75).cgColor,
+                NSColor.white.cgColor,
+                NSColor.white.withAlphaComponent(0.75).cgColor,
+                NSColor.clear.cgColor,
+            ]
+            softMask.locations = [0.0, 0.26, 0.50, 0.74, 1.0]
+            ray.mask = softMask
 
             let pos = CAKeyframeAnimation(keyPath: "position")
             pos.values = [
-                NSValue(point: band.startPosition),
-                NSValue(point: band.midPosition),
-                NSValue(point: band.endPosition),
+                NSValue(point: curtain.startPosition),
+                NSValue(point: curtain.midPosition),
+                NSValue(point: curtain.endPosition),
             ]
             pos.keyTimes = [0.0, 0.5, 1.0]
-            pos.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            pos.calculationMode = .cubic
 
             let scaleY = CAKeyframeAnimation(keyPath: "transform.scale.y")
-            scaleY.values = [0.85, 1.18, 0.92, 1.10, 0.85]
-            scaleY.keyTimes = [0.0, 0.30, 0.58, 0.82, 1.0]
+            scaleY.values = [0.84, 1.14, 0.92, 1.10, 0.82]
+            scaleY.keyTimes = [0.0, 0.28, 0.56, 0.80, 1.0]
 
+            let shimmerSamples = 9
+            var opacities: [Double] = []
+            opacities.reserveCapacity(shimmerSamples)
+            for step in 0..<shimmerSamples {
+                let u = Double(step) / Double(shimmerSamples - 1)
+                let env = sin(u * .pi)
+                let wave = 0.78 + 0.22 * sin(u * 3.0 * .pi + curtain.shimmerPhase)
+                opacities.append(curtain.peakOpacity * env * wave)
+            }
             let opacity = CAKeyframeAnimation(keyPath: "opacity")
-            opacity.values = [0.0, band.peakOpacity, band.peakOpacity * 0.88, 0.0]
-            opacity.keyTimes = [0.0, 0.24, 0.72, 1.0]
+            opacity.values = opacities
+            opacity.keyTimes = evenKeyTimes(count: shimmerSamples)
 
-            glow.add(makeGroup([pos, scaleY, opacity], duration: band.duration, beginTime: baseTime + band.delay),
-                     forKey: "auroraBand")
-            layers.append(glow)
+            ray.add(makeGroup([pos, scaleY, opacity], duration: curtain.duration, beginTime: baseTime + curtain.delay),
+                    forKey: "auroraCurtain")
+            layers.append(ray)
         }
 
         for mote in scene.motes {
@@ -678,7 +585,7 @@ final class ConfettiOverlay {
             pos.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
 
             let opacity = CAKeyframeAnimation(keyPath: "opacity")
-            opacity.values = [0.0, 0.92, 0.38, 0.88, 0.0]
+            opacity.values = [0.0, 0.90, 0.36, 0.84, 0.0]
             opacity.keyTimes = [0.0, 0.20, 0.50, 0.76, 1.0]
 
             dot.add(makeGroup([pos, opacity], duration: mote.duration, beginTime: baseTime + mote.delay),
@@ -689,167 +596,216 @@ final class ConfettiOverlay {
         return layers
     }
 
-    // MARK: - 8. Pulse Rings
+    // MARK: - 5. Cyberpunk Glitch
 
-    private func makePulseRingsLayers(for scene: PulseRingsScene, baseTime: CFTimeInterval) -> [CALayer] {
+    private func makeCyberpunkGlitchLayers(for scene: CyberpunkGlitchScene, baseTime: CFTimeInterval) -> [CALayer] {
         var layers: [CALayer] = []
+        let fullRect = CGRect(origin: .zero, size: scene.boundsSize)
 
-        for ring in scene.rings {
-            let d = CGFloat(ring.endRadius * 2)
-            let layer = CAShapeLayer()
-            layer.bounds = CGRect(x: 0, y: 0, width: d, height: d)
-            layer.position = ring.center
-            layer.path = CGPath(ellipseIn: layer.bounds.insetBy(dx: CGFloat(ring.lineWidth), dy: CGFloat(ring.lineWidth)),
-                                transform: nil)
-            layer.fillColor = nil
-            layer.strokeColor = cgColor(ring.color, alpha: 0.92)
-            layer.lineWidth = CGFloat(ring.lineWidth)
-            layer.shadowColor = cgColor(ring.color)
-            layer.shadowRadius = 7
-            layer.shadowOpacity = 0.75
-            layer.shadowOffset = .zero
-            layer.opacity = 0
+        // 1. Subtle edge-only chromatic vignette pulse (keeps center workspace clean).
+        let vignette = CAGradientLayer()
+        vignette.type = .radial
+        vignette.frame = fullRect
+        vignette.startPoint = CGPoint(x: 0.5, y: 0.5)
+        vignette.endPoint = CGPoint(x: 1.0, y: 1.0)
+        vignette.colors = [
+            cgColor(CyberpunkGlitchSpec.cyan, alpha: 0.0),
+            cgColor(CyberpunkGlitchSpec.cyan, alpha: 0.08),
+            cgColor(CyberpunkGlitchSpec.magenta, alpha: 0.44),
+        ]
+        vignette.locations = [0.0, 0.64, 1.0]
+        vignette.opacity = 0
 
-            let startScale = max(0.04, ring.startRadius / max(1.0, ring.endRadius))
-            let scale = CABasicAnimation(keyPath: "transform.scale")
-            scale.fromValue = startScale
-            scale.toValue = 1.0
-            scale.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        let vignetteFlicker = CAKeyframeAnimation(keyPath: "opacity")
+        vignetteFlicker.values = scene.screenFlickerSteps
+        vignetteFlicker.keyTimes = discreteKeyTimes(count: scene.screenFlickerSteps.count)
+        vignetteFlicker.calculationMode = .discrete
+        vignette.add(makeGroup([vignetteFlicker], duration: scene.flickerDuration, beginTime: baseTime),
+                     forKey: "cyberpunkVignette")
+        layers.append(vignette)
 
-            let lineWidth = CABasicAnimation(keyPath: "lineWidth")
-            lineWidth.fromValue = ring.lineWidth * 1.4
-            lineWidth.toValue = 1.0
-            lineWidth.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        // 2. Light CRT horizontal scanline grid.
+        let scanlines = CAShapeLayer()
+        scanlines.frame = fullRect
+        let scanPath = CGMutablePath()
+        let lineSpacing: CGFloat = 6.0
+        var yPos: CGFloat = 0
+        while yPos <= scene.boundsSize.height {
+            scanPath.move(to: CGPoint(x: 0, y: yPos))
+            scanPath.addLine(to: CGPoint(x: scene.boundsSize.width, y: yPos))
+            yPos += lineSpacing
+        }
+        scanlines.path = scanPath
+        scanlines.fillColor = nil
+        scanlines.strokeColor = NSColor(srgbRed: 0.02, green: 0.34, blue: 0.42, alpha: 0.24).cgColor
+        scanlines.lineWidth = 1.0
+        scanlines.opacity = 0
+
+        let scanOpacity = CAKeyframeAnimation(keyPath: "opacity")
+        scanOpacity.values = scene.screenFlickerSteps.map { min(0.60, $0 * 2.1) }
+        scanOpacity.keyTimes = discreteKeyTimes(count: scene.screenFlickerSteps.count)
+        scanOpacity.calculationMode = .discrete
+        scanlines.add(makeGroup([scanOpacity], duration: scene.flickerDuration, beginTime: baseTime),
+                      forKey: "cyberpunkScanlines")
+        layers.append(scanlines)
+
+        // 3. Sweeping V-sync neon interference scan waves.
+        for wave in scene.scanWaves {
+            let band = CAGradientLayer()
+            band.bounds = CGRect(x: 0, y: 0, width: scene.boundsSize.width, height: wave.thickness)
+            band.position = CGPoint(x: scene.boundsSize.width * 0.5, y: wave.startY)
+            band.startPoint = CGPoint(x: 0.5, y: 0.0)
+            band.endPoint = CGPoint(x: 0.5, y: 1.0)
+            band.colors = [
+                cgColor(wave.color, alpha: 0.0),
+                cgColor(wave.color, alpha: 0.62),
+                NSColor.white.withAlphaComponent(0.82).cgColor,
+                cgColor(wave.color, alpha: 0.62),
+                cgColor(wave.color, alpha: 0.0),
+            ]
+            band.locations = [0.0, 0.36, 0.50, 0.64, 1.0]
+            band.opacity = 0
+
+            let sweep = CABasicAnimation(keyPath: "position.y")
+            sweep.fromValue = wave.startY
+            sweep.toValue = wave.endY
+            sweep.timingFunction = CAMediaTimingFunction(name: .linear)
 
             let opacity = CAKeyframeAnimation(keyPath: "opacity")
-            opacity.values = [0.0, 0.88, 0.58, 0.0]
-            opacity.keyTimes = [0.0, 0.10, 0.55, 1.0]
+            opacity.values = [0.0, wave.peakOpacity, wave.peakOpacity * 0.4, wave.peakOpacity, 0.0]
+            opacity.keyTimes = [0.0, 0.14, 0.48, 0.78, 1.0]
 
-            layer.add(makeGroup([scale, lineWidth, opacity], duration: ring.duration, beginTime: baseTime + ring.delay),
-                      forKey: "pulseRing")
-            layers.append(layer)
+            band.add(makeGroup([sweep, opacity], duration: wave.duration, beginTime: baseTime + wave.delay),
+                     forKey: "cyberpunkScanWave")
+            layers.append(band)
         }
 
-        for spark in scene.sparks {
-            let s = CGFloat(spark.size)
-            let layer = CAShapeLayer()
-            layer.bounds = CGRect(x: 0, y: 0, width: s * 2, height: s * 2)
-            layer.position = spark.start
-            layer.path = starPath(points: 4, outerRadius: s, innerRatio: 0.34)
-            layer.fillColor = cgColor(lighter(spark.color, by: 0.25))
-            layer.shadowColor = cgColor(spark.color)
-            layer.shadowRadius = 4
-            layer.shadowOpacity = 0.85
-            layer.shadowOffset = .zero
-            layer.opacity = 0
+        // 4. Cyber-optic HUD corner brackets with chromatic aberration.
+        let margin = min(scene.boundsSize.width, scene.boundsSize.height) * 0.045
+        let armLen = max(16.0, min(50.0, min(scene.boundsSize.width, scene.boundsSize.height) * 0.052))
+        let corners: [(CGPoint, CGFloat, CGFloat)] = [
+            (CGPoint(x: margin, y: scene.boundsSize.height - margin), 1, -1),
+            (CGPoint(x: scene.boundsSize.width - margin, y: scene.boundsSize.height - margin), -1, -1),
+            (CGPoint(x: margin, y: margin), 1, 1),
+            (CGPoint(x: scene.boundsSize.width - margin, y: margin), -1, 1),
+        ]
+        for (index, corner) in corners.enumerated() {
+            let (pt, sx, sy) = corner
+            let container = CALayer()
+            container.frame = fullRect
+            container.opacity = 0
 
-            let pos = CABasicAnimation(keyPath: "position")
-            pos.fromValue = NSValue(point: spark.start)
-            pos.toValue = NSValue(point: spark.end)
-            pos.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            let bracketPath = CGMutablePath()
+            bracketPath.move(to: CGPoint(x: pt.x + sx * armLen, y: pt.y))
+            bracketPath.addLine(to: pt)
+            bracketPath.addLine(to: CGPoint(x: pt.x, y: pt.y + sy * armLen))
 
-            let scale = CAKeyframeAnimation(keyPath: "transform.scale")
-            scale.values = [0.3, 1.15, 0.75, 0.2]
-            scale.keyTimes = [0.0, 0.20, 0.70, 1.0]
+            for (offset, color, alpha) in [
+                (CGFloat(-4.0), CyberpunkGlitchSpec.cyan, CGFloat(0.80)),
+                (CGFloat(4.0), CyberpunkGlitchSpec.magenta, CGFloat(0.80)),
+                (CGFloat(0.0), CyberpunkGlitchSpec.yellow, CGFloat(0.92)),
+            ] {
+                let stroke = CAShapeLayer()
+                stroke.path = bracketPath
+                stroke.fillColor = nil
+                stroke.strokeColor = cgColor(color, alpha: alpha)
+                stroke.lineWidth = offset == 0 ? 2.4 : 1.8
+                stroke.lineCap = .square
+                stroke.transform = CATransform3DMakeTranslation(offset, 0, 0)
+                container.addSublayer(stroke)
+            }
+
+            let jitter = CAKeyframeAnimation(keyPath: "transform.translation.x")
+            let sign: Double = index % 2 == 0 ? 1.0 : -1.0
+            jitter.values = [0.0, sign * 8.0, -sign * 5.0, 0.0, sign * 11.0, -sign * 6.0, 0.0, sign * 4.0, 0.0]
+            jitter.keyTimes = discreteKeyTimes(count: 9)
+            jitter.calculationMode = .discrete
 
             let opacity = CAKeyframeAnimation(keyPath: "opacity")
-            opacity.values = [0.0, 1.0, 0.85, 0.0]
-            opacity.keyTimes = [0.0, 0.12, 0.68, 1.0]
+            opacity.values = [0.0, 0.88, 0.22, 0.92, 0.0, 0.84, 0.30, 0.86, 0.0]
+            opacity.keyTimes = discreteKeyTimes(count: 9)
+            opacity.calculationMode = .discrete
 
-            layer.add(makeGroup([pos, scale, opacity], duration: spark.duration, beginTime: baseTime + spark.delay),
-                      forKey: "pulseSpark")
-            layers.append(layer)
+            container.add(makeGroup([jitter, opacity], duration: scene.flickerDuration, beginTime: baseTime),
+                          forKey: "cyberpunkCorner")
+            layers.append(container)
         }
 
-        return layers
-    }
+        // 5. Crisp thin RGB-split horizontal glitch tear slices.
+        for slice in scene.slices {
+            let offset = CGFloat(slice.chromaticOffset)
+            let container = CALayer()
+            container.bounds = CGRect(x: 0, y: 0, width: slice.rect.width + offset * 2, height: slice.rect.height)
+            container.position = CGPoint(x: slice.rect.midX, y: slice.rect.midY)
+            container.opacity = 0
 
-    // MARK: - 9. Streamers
+            let leftGhost = CALayer()
+            leftGhost.frame = CGRect(x: 0, y: 0, width: slice.rect.width, height: slice.rect.height)
+            leftGhost.backgroundColor = cgColor(slice.secondaryColor, alpha: 0.56)
+            container.addSublayer(leftGhost)
 
-    private func makeStreamersLayers(for scene: StreamersScene, baseTime: CFTimeInterval) -> [CALayer] {
-        var layers: [CALayer] = []
+            let rightGhost = CALayer()
+            rightGhost.frame = CGRect(x: offset * 2, y: 0, width: slice.rect.width, height: slice.rect.height)
+            rightGhost.backgroundColor = cgColor(slice.primaryColor, alpha: 0.56)
+            container.addSublayer(rightGhost)
 
-        for ribbon in scene.ribbons {
-            let layer = CAShapeLayer()
-            layer.path = smoothPolylinePath(through: ribbon.points)
-            layer.fillColor = nil
-            layer.strokeColor = cgColor(ribbon.color)
-            layer.lineWidth = CGFloat(ribbon.lineWidth)
-            layer.lineCap = .round
-            layer.lineJoin = .round
-            layer.shadowColor = NSColor.black.cgColor
-            layer.shadowRadius = 2
-            layer.shadowOpacity = 0.18
-            layer.shadowOffset = CGSize(width: 0, height: -1)
-            layer.strokeStart = 0
-            layer.strokeEnd = 0
-            layer.opacity = 0
+            let core = CALayer()
+            core.frame = CGRect(x: offset, y: 0, width: slice.rect.width, height: slice.rect.height)
+            core.backgroundColor = cgColor(lighter(slice.primaryColor, by: 0.35), alpha: 0.36)
+            container.addSublayer(core)
 
-            let strokeEnd = CAKeyframeAnimation(keyPath: "strokeEnd")
-            strokeEnd.values = [0.0, 1.0, 1.0]
-            strokeEnd.keyTimes = [0.0, 0.36, 1.0]
-            strokeEnd.timingFunctions = [
-                CAMediaTimingFunction(name: .easeOut),
-                CAMediaTimingFunction(name: .linear),
-            ]
-
-            let strokeStart = CAKeyframeAnimation(keyPath: "strokeStart")
-            strokeStart.values = [0.0, 0.0, 0.88]
-            strokeStart.keyTimes = [0.0, 0.30, 1.0]
-            strokeStart.timingFunctions = [
-                CAMediaTimingFunction(name: .linear),
-                CAMediaTimingFunction(name: .easeInEaseOut),
-            ]
-
-            let drop = CAKeyframeAnimation(keyPath: "transform.translation.y")
-            drop.values = [0.0, 0.0, -ribbon.dropDistance]
-            drop.keyTimes = [0.0, 0.25, 1.0]
-            drop.timingFunctions = [
-                CAMediaTimingFunction(name: .linear),
-                CAMediaTimingFunction(name: .easeIn),
-            ]
+            let jitter = CAKeyframeAnimation(keyPath: "transform.translation.x")
+            jitter.values = slice.jitterOffsets
+            jitter.keyTimes = discreteKeyTimes(count: slice.jitterOffsets.count)
+            jitter.calculationMode = .discrete
 
             let opacity = CAKeyframeAnimation(keyPath: "opacity")
-            opacity.values = [0.0, 1.0, 1.0, 0.0]
-            opacity.keyTimes = [0.0, 0.04, 0.78, 1.0]
+            opacity.values = slice.opacitySteps
+            opacity.keyTimes = discreteKeyTimes(count: slice.opacitySteps.count)
+            opacity.calculationMode = .discrete
 
-            layer.add(makeGroup([strokeEnd, strokeStart, drop, opacity],
-                                duration: ribbon.duration,
-                                beginTime: baseTime + ribbon.delay),
-                      forKey: "streamerRibbon")
-            layers.append(layer)
+            container.add(makeGroup([jitter, opacity], duration: slice.duration, beginTime: baseTime + slice.delay),
+                          forKey: "cyberpunkSlice")
+            layers.append(container)
         }
 
-        for dot in scene.dots {
-            let s = CGFloat(dot.size)
+        // 6. Tight micro-data wireframe HUD blocks.
+        for block in scene.blocks {
             let layer = CALayer()
-            layer.bounds = CGRect(x: 0, y: 0, width: s, height: s)
-            layer.cornerRadius = s / 2
-            layer.position = dot.start
-            layer.backgroundColor = cgColor(dot.color)
+            layer.bounds = CGRect(origin: .zero, size: block.rect.size)
+            layer.position = CGPoint(x: block.rect.midX, y: block.rect.midY)
+            if block.filled {
+                layer.backgroundColor = cgColor(block.color, alpha: 0.36)
+            } else {
+                layer.backgroundColor = cgColor(block.color, alpha: 0.08)
+                layer.borderColor = cgColor(block.color, alpha: 0.88)
+                layer.borderWidth = 1.6
+            }
+            layer.shadowColor = cgColor(block.color)
+            layer.shadowRadius = 4
+            layer.shadowOpacity = 0.58
+            layer.shadowOffset = .zero
             layer.opacity = 0
 
-            let pos = CAKeyframeAnimation(keyPath: "position")
-            pos.values = [NSValue(point: dot.start), NSValue(point: dot.peak), NSValue(point: dot.end)]
-            pos.keyTimes = [0.0, 0.42, 1.0]
-            pos.timingFunctions = [
-                CAMediaTimingFunction(name: .easeOut),
-                CAMediaTimingFunction(name: .easeIn),
-            ]
+            let jitter = CAKeyframeAnimation(keyPath: "transform.translation.x")
+            jitter.values = block.jitterOffsets
+            jitter.keyTimes = discreteKeyTimes(count: block.jitterOffsets.count)
+            jitter.calculationMode = .discrete
 
             let opacity = CAKeyframeAnimation(keyPath: "opacity")
-            opacity.values = [0.0, 1.0, 1.0, 0.0]
-            opacity.keyTimes = [0.0, 0.06, 0.72, 1.0]
+            opacity.values = block.opacitySteps
+            opacity.keyTimes = discreteKeyTimes(count: block.opacitySteps.count)
+            opacity.calculationMode = .discrete
 
-            layer.add(makeGroup([pos, opacity], duration: dot.duration, beginTime: baseTime + dot.delay),
-                      forKey: "streamerDot")
+            layer.add(makeGroup([jitter, opacity], duration: block.duration, beginTime: baseTime + block.delay),
+                      forKey: "cyberpunkBlock")
             layers.append(layer)
         }
 
         return layers
     }
 
-    // MARK: - 10. Bouncy Balls
+    // MARK: - 6. Bouncy Balls
 
     private func makeBouncyBallsLayers(for scene: BouncyBallsScene, baseTime: CFTimeInterval) -> [CALayer] {
         var layers: [CALayer] = []
@@ -861,10 +817,23 @@ final class ConfettiOverlay {
             wrapper.cornerRadius = d / 2
             wrapper.masksToBounds = true
             wrapper.position = ball.positions.first ?? .zero
-            wrapper.backgroundColor = cgColor(ball.color)
-            wrapper.borderWidth = 1.6
-            wrapper.borderColor = cgColor(darker(ball.color, by: 0.24), alpha: 0.90)
+            wrapper.borderWidth = 1.4
+            wrapper.borderColor = cgColor(darker(ball.color, by: 0.28), alpha: 0.90)
             wrapper.opacity = 0
+
+            // Radial 3D sphere shading (lit upper-left -> base -> deeper lower-right).
+            let shading = CAGradientLayer()
+            shading.type = .radial
+            shading.frame = wrapper.bounds
+            shading.startPoint = CGPoint(x: 0.32, y: 0.72)
+            shading.endPoint = CGPoint(x: 1.05, y: -0.05)
+            shading.colors = [
+                cgColor(lighter(ball.color, by: 0.42)),
+                cgColor(ball.color),
+                cgColor(darker(ball.color, by: 0.30)),
+            ]
+            shading.locations = [0.0, 0.52, 1.0]
+            wrapper.addSublayer(shading)
 
             // Rotating seam layer so the bounce spin is clearly visible.
             let seamHolder = CALayer()
@@ -892,11 +861,11 @@ final class ConfettiOverlay {
 
             // Fixed upper-left glossy highlight.
             let shine = CALayer()
-            shine.bounds = CGRect(x: 0, y: 0, width: d * 0.30, height: d * 0.18)
-            shine.cornerRadius = d * 0.09
-            shine.position = CGPoint(x: d * 0.34, y: d * 0.72)
+            shine.bounds = CGRect(x: 0, y: 0, width: d * 0.28, height: d * 0.16)
+            shine.cornerRadius = d * 0.08
+            shine.position = CGPoint(x: d * 0.34, y: d * 0.73)
             shine.transform = CATransform3DMakeRotation(0.45, 0, 0, 1)
-            shine.backgroundColor = NSColor.white.withAlphaComponent(0.58).cgColor
+            shine.backgroundColor = NSColor.white.withAlphaComponent(0.54).cgColor
             wrapper.addSublayer(shine)
 
             let spin = CABasicAnimation(keyPath: "transform.rotation.z")
@@ -910,15 +879,20 @@ final class ConfettiOverlay {
 
             let pos = CAKeyframeAnimation(keyPath: "position")
             pos.values = ball.positions.map { NSValue(point: $0) }
+            pos.keyTimes = ball.positionKeyTimes.map { NSNumber(value: $0) }
             pos.calculationMode = .linear
 
             var animations: [CAAnimation] = [pos]
 
-            // Add subtle squash-and-stretch at each floor impact.
+            // Grounded squash-and-stretch: offset translation.y downward during squash so bottom stays glued to y = 0.
             if !ball.bounceFractions.isEmpty {
                 var keyTimes: [NSNumber] = [0.0]
                 var scaleXs: [Double] = [1.0]
                 var scaleYs: [Double] = [1.0]
+                var transYs: [Double] = [0.0]
+                let squashScaleY = 0.76
+                let squashDrop = -(1.0 - squashScaleY) * ball.radius
+
                 for frac in ball.bounceFractions {
                     let pre = max(0.01, frac - 0.025)
                     let post = min(0.99, frac + 0.045)
@@ -926,22 +900,26 @@ final class ConfettiOverlay {
                         keyTimes.append(NSNumber(value: pre))
                         scaleXs.append(0.95)
                         scaleYs.append(1.06)
+                        transYs.append(0.0)
                     }
                     if frac > keyTimes.last!.doubleValue {
                         keyTimes.append(NSNumber(value: frac))
                         scaleXs.append(1.24)
-                        scaleYs.append(0.76)
+                        scaleYs.append(squashScaleY)
+                        transYs.append(squashDrop)
                     }
                     if post > keyTimes.last!.doubleValue {
                         keyTimes.append(NSNumber(value: post))
                         scaleXs.append(1.0)
                         scaleYs.append(1.0)
+                        transYs.append(0.0)
                     }
                 }
                 if keyTimes.last!.doubleValue < 1.0 {
                     keyTimes.append(1.0)
                     scaleXs.append(1.0)
                     scaleYs.append(1.0)
+                    transYs.append(0.0)
                 }
                 let sx = CAKeyframeAnimation(keyPath: "transform.scale.x")
                 sx.values = scaleXs
@@ -949,8 +927,12 @@ final class ConfettiOverlay {
                 let sy = CAKeyframeAnimation(keyPath: "transform.scale.y")
                 sy.values = scaleYs
                 sy.keyTimes = keyTimes
+                let ty = CAKeyframeAnimation(keyPath: "transform.translation.y")
+                ty.values = transYs
+                ty.keyTimes = keyTimes
                 animations.append(sx)
                 animations.append(sy)
+                animations.append(ty)
             }
 
             let opacity = CAKeyframeAnimation(keyPath: "opacity")
@@ -961,29 +943,85 @@ final class ConfettiOverlay {
             wrapper.add(makeGroup(animations, duration: ball.duration, beginTime: baseTime + ball.delay),
                         forKey: "bouncyBall")
             layers.append(wrapper)
+
+            // Fleeting floor contact shadow pulse at each bounce impact.
+            for (bounceFrac, bounceX) in zip(ball.bounceFractions, ball.bounceXs) {
+                let shadow = CAGradientLayer()
+                shadow.type = .radial
+                let sw = CGFloat(ball.radius * 2.4)
+                let sh = CGFloat(max(5.0, ball.radius * 0.42))
+                shadow.bounds = CGRect(x: 0, y: 0, width: sw, height: sh)
+                shadow.position = CGPoint(x: bounceX, y: Double(sh) * 0.45)
+                shadow.startPoint = CGPoint(x: 0.5, y: 0.5)
+                shadow.endPoint = CGPoint(x: 1.0, y: 1.0)
+                shadow.colors = [
+                    NSColor.black.withAlphaComponent(0.30).cgColor,
+                    NSColor.black.withAlphaComponent(0.0).cgColor,
+                ]
+                shadow.opacity = 0
+
+                let shadowScale = CAKeyframeAnimation(keyPath: "transform.scale.x")
+                shadowScale.values = [0.55, 1.15, 0.60]
+                shadowScale.keyTimes = [0.0, 0.42, 1.0]
+
+                let shadowOpacity = CAKeyframeAnimation(keyPath: "opacity")
+                shadowOpacity.values = [0.0, 0.90, 0.0]
+                shadowOpacity.keyTimes = [0.0, 0.42, 1.0]
+
+                let impactTime = baseTime + ball.delay + ball.duration * bounceFrac
+                shadow.add(makeGroup([shadowScale, shadowOpacity],
+                                     duration: 0.20,
+                                     beginTime: max(baseTime, impactTime - 0.085)),
+                           forKey: "ballContactShadow")
+                layers.append(shadow)
+            }
         }
 
         return layers
     }
 
-    // MARK: - 11. Sakura Petals
+    // MARK: - 7. Sakura Petals
 
     private func makeSakuraPetalsLayers(for scene: SakuraPetalsScene, baseTime: CFTimeInterval) -> [CALayer] {
         var layers: [CALayer] = []
 
         for petal in scene.petals {
-            let layer = CAShapeLayer()
-            layer.bounds = CGRect(origin: .zero, size: petal.size)
-            layer.position = petal.positions.first ?? .zero
-            layer.path = sakuraPetalPath(size: petal.size)
-            layer.fillColor = cgColor(petal.color, alpha: 0.94)
-            layer.strokeColor = cgColor(darker(petal.color, by: 0.16), alpha: 0.65)
-            layer.lineWidth = 0.8
-            layer.opacity = 0
+            let container = CALayer()
+            container.bounds = CGRect(origin: .zero, size: petal.size)
+            container.position = petal.positions.first ?? .zero
+            container.opacity = 0
+
+            let path = sakuraPetalPath(size: petal.size)
+
+            // Soft blush gradient masked to the cherry-blossom silhouette.
+            let fill = CAGradientLayer()
+            fill.frame = container.bounds
+            fill.startPoint = CGPoint(x: 0.5, y: 0.0)
+            fill.endPoint = CGPoint(x: 0.5, y: 1.0)
+            fill.colors = [
+                cgColor(darker(petal.color, by: 0.10), alpha: 0.96),
+                cgColor(petal.color, alpha: 0.94),
+                cgColor(lighter(petal.color, by: 0.52), alpha: 0.90),
+            ]
+            fill.locations = [0.0, 0.46, 1.0]
+
+            let maskLayer = CAShapeLayer()
+            maskLayer.frame = container.bounds
+            maskLayer.path = path
+            fill.mask = maskLayer
+            container.addSublayer(fill)
+
+            let outline = CAShapeLayer()
+            outline.frame = container.bounds
+            outline.path = path
+            outline.fillColor = nil
+            outline.strokeColor = cgColor(darker(petal.color, by: 0.18), alpha: 0.52)
+            outline.lineWidth = 0.75
+            container.addSublayer(outline)
 
             let pos = CAKeyframeAnimation(keyPath: "position")
             pos.values = petal.positions.map { NSValue(point: $0) }
-            pos.calculationMode = .linear
+            pos.calculationMode = .cubic
 
             let tumble = CAKeyframeAnimation(keyPath: "transform")
             tumble.values = make3DTumbleKeyframes(
@@ -993,12 +1031,317 @@ final class ConfettiOverlay {
             )
             tumble.calculationMode = .linear
 
+            // Parallax depth: background petals stay softer, foreground petals crisp.
+            let peakOpacity = min(0.96, 0.44 + 0.48 * petal.depth)
             let opacity = CAKeyframeAnimation(keyPath: "opacity")
-            opacity.values = [0.0, 0.96, 0.96, 0.0]
+            opacity.values = [0.0, peakOpacity, peakOpacity, 0.0]
             opacity.keyTimes = [0.0, 0.08, NSNumber(value: petal.fadeStartFraction), 1.0]
 
-            layer.add(makeGroup([pos, tumble, opacity], duration: petal.duration, beginTime: baseTime + petal.delay),
-                      forKey: "sakuraPetal")
+            container.add(makeGroup([pos, tumble, opacity], duration: petal.duration, beginTime: baseTime + petal.delay),
+                          forKey: "sakuraPetal")
+            layers.append(container)
+        }
+
+        return layers
+    }
+
+    // MARK: - 8. Warm Embers
+
+    private func makeEmbersLayers(for scene: EmbersScene, baseTime: CFTimeInterval) -> [CALayer] {
+        var layers: [CALayer] = []
+
+        for ember in scene.embers {
+            let coreSize = CGFloat(ember.size)
+            let haloSize = coreSize * 3.4
+            let container = CALayer()
+            container.bounds = CGRect(x: 0, y: 0, width: haloSize, height: haloSize)
+            container.position = ember.positions.first ?? .zero
+            container.opacity = 0
+
+            // Warm soft radial halo.
+            let halo = CAGradientLayer()
+            halo.type = .radial
+            halo.frame = container.bounds
+            halo.startPoint = CGPoint(x: 0.5, y: 0.5)
+            halo.endPoint = CGPoint(x: 1.0, y: 1.0)
+            halo.colors = [
+                cgColor(ember.glowColor, alpha: 0.62),
+                cgColor(ember.glowColor, alpha: 0.22),
+                cgColor(ember.glowColor, alpha: 0.0),
+            ]
+            halo.locations = [0.0, 0.48, 1.0]
+            container.addSublayer(halo)
+
+            // Crisp bright coal core with subtle copper rim so embers read cleanly on light desktops too.
+            let core = CALayer()
+            core.bounds = CGRect(x: 0, y: 0, width: coreSize, height: coreSize * 1.25)
+            core.cornerRadius = coreSize / 2
+            core.position = CGPoint(x: haloSize / 2, y: haloSize / 2)
+            core.backgroundColor = cgColor(ember.coreColor)
+            core.borderWidth = 0.6
+            core.borderColor = cgColor(darker(ember.glowColor, by: 0.24), alpha: 0.72)
+            container.addSublayer(core)
+
+            let pos = CAKeyframeAnimation(keyPath: "position")
+            pos.values = ember.positions.map { NSValue(point: $0) }
+            pos.calculationMode = .cubic
+
+            // Cooling taper as embers rise and shrink gently.
+            let scale = CAKeyframeAnimation(keyPath: "transform.scale")
+            scale.values = [0.65, 1.08, 0.94, 0.68, 0.32]
+            scale.keyTimes = [0.0, 0.14, 0.52, 0.80, 1.0]
+
+            // Individual hearth flicker driven by `ember.flickerPhase`.
+            let flickerSamples = 11
+            var opacities: [Double] = []
+            opacities.reserveCapacity(flickerSamples)
+            for step in 0..<flickerSamples {
+                let u = Double(step) / Double(flickerSamples - 1)
+                if step == 0 || step == flickerSamples - 1 {
+                    opacities.append(0.0)
+                } else {
+                    let fadeIn = min(1.0, u / 0.12)
+                    let fadeOut = u > 0.68 ? max(0.0, (1.0 - u) / 0.32) : 1.0
+                    let flicker = 0.72 + 0.28 * sin(u * 6.0 * .pi + ember.flickerPhase)
+                    opacities.append(ember.peakOpacity * fadeIn * fadeOut * flicker)
+                }
+            }
+            let opacity = CAKeyframeAnimation(keyPath: "opacity")
+            opacity.values = opacities
+            opacity.keyTimes = evenKeyTimes(count: flickerSamples)
+
+            container.add(makeGroup([pos, scale, opacity], duration: ember.duration, beginTime: baseTime + ember.delay),
+                          forKey: "warmEmber")
+            layers.append(container)
+        }
+
+        return layers
+    }
+
+    // MARK: - 9. Sunlit Dust / Soft Bokeh
+
+    private func makeSunlitDustLayers(for scene: SunlitDustScene, baseTime: CFTimeInterval) -> [CALayer] {
+        var layers: [CALayer] = []
+
+        for mote in scene.motes {
+            let d = CGFloat(mote.size)
+            let layer: CALayer
+
+            if mote.isBokeh {
+                // Soft out-of-focus lens bokeh disc with delicate luminous rim and faint darker edge for white desktops.
+                let disc = CAGradientLayer()
+                disc.type = .radial
+                disc.bounds = CGRect(x: 0, y: 0, width: d, height: d)
+                disc.cornerRadius = d / 2
+                disc.masksToBounds = true
+                disc.position = mote.positions.first ?? .zero
+                disc.startPoint = CGPoint(x: 0.5, y: 0.5)
+                disc.endPoint = CGPoint(x: 1.0, y: 1.0)
+                disc.colors = [
+                    cgColor(mote.color, alpha: 0.30),
+                    cgColor(mote.color, alpha: 0.48),
+                    cgColor(lighter(mote.color, by: 0.32), alpha: 0.58),
+                    cgColor(mote.color, alpha: 0.0),
+                ]
+                disc.locations = [0.0, 0.66, 0.88, 1.0]
+                disc.borderWidth = 0.85
+                disc.borderColor = cgColor(darker(mote.color, by: 0.34), alpha: 0.38)
+                disc.opacity = 0
+                layer = disc
+            } else {
+                // Crisp sunlit dust speck with soft aura.
+                let speck = CALayer()
+                speck.bounds = CGRect(x: 0, y: 0, width: d, height: d)
+                speck.cornerRadius = d / 2
+                speck.position = mote.positions.first ?? .zero
+                speck.backgroundColor = cgColor(lighter(mote.color, by: 0.30))
+                speck.borderWidth = 0.5
+                speck.borderColor = cgColor(darker(mote.color, by: 0.24), alpha: 0.48)
+                speck.shadowColor = cgColor(mote.color)
+                speck.shadowRadius = 3.5
+                speck.shadowOpacity = 0.72
+                speck.shadowOffset = .zero
+                speck.opacity = 0
+                layer = speck
+            }
+
+            let pos = CAKeyframeAnimation(keyPath: "position")
+            pos.values = mote.positions.map { NSValue(point: $0) }
+            pos.calculationMode = .cubic
+
+            let shimmerSamples = 11
+            var opacities: [Double] = []
+            var scales: [Double] = []
+            opacities.reserveCapacity(shimmerSamples)
+            scales.reserveCapacity(shimmerSamples)
+            for step in 0..<shimmerSamples {
+                let u = Double(step) / Double(shimmerSamples - 1)
+                let env = sin(u * .pi)
+                let wave = mote.isBokeh
+                    ? (0.82 + 0.18 * sin(u * 2.2 * .pi + mote.shimmerPhase))
+                    : (0.55 + 0.45 * sin(u * 3.8 * .pi + mote.shimmerPhase))
+                opacities.append(mote.peakOpacity * env * wave)
+                scales.append(mote.isBokeh ? (0.88 + 0.18 * env) : (0.72 + 0.38 * wave))
+            }
+
+            let opacity = CAKeyframeAnimation(keyPath: "opacity")
+            opacity.values = opacities
+            opacity.keyTimes = evenKeyTimes(count: shimmerSamples)
+
+            let scale = CAKeyframeAnimation(keyPath: "transform.scale")
+            scale.values = scales
+            scale.keyTimes = evenKeyTimes(count: shimmerSamples)
+
+            layer.add(makeGroup([pos, opacity, scale], duration: mote.duration, beginTime: baseTime + mote.delay),
+                      forKey: mote.isBokeh ? "sunlitBokeh" : "sunlitSpeck")
+            layers.append(layer)
+        }
+
+        return layers
+    }
+
+    // MARK: - 10. Autumn Leaves
+
+    private func makeAutumnLeavesLayers(for scene: AutumnLeavesScene, baseTime: CFTimeInterval) -> [CALayer] {
+        var layers: [CALayer] = []
+
+        for leaf in scene.leaves {
+            let container = CALayer()
+            container.bounds = CGRect(origin: .zero, size: leaf.size)
+            container.position = leaf.positions.first ?? .zero
+            container.opacity = 0
+
+            let bladePath = autumnLeafPath(size: leaf.size)
+
+            let fill = CAGradientLayer()
+            fill.frame = container.bounds
+            fill.startPoint = CGPoint(x: 0.5, y: 0.08)
+            fill.endPoint = CGPoint(x: 0.5, y: 0.96)
+            fill.colors = [
+                cgColor(leaf.color, alpha: 0.96),
+                cgColor(leaf.accentColor, alpha: 0.94),
+            ]
+            let maskLayer = CAShapeLayer()
+            maskLayer.frame = container.bounds
+            maskLayer.path = bladePath
+            fill.mask = maskLayer
+            container.addSublayer(fill)
+
+            // Crisp contour + delicate central stem/vein.
+            let detail = CAShapeLayer()
+            detail.frame = container.bounds
+            let detailPath = CGMutablePath()
+            detailPath.addPath(bladePath)
+            detailPath.move(to: CGPoint(x: leaf.size.width * 0.5, y: 0))
+            detailPath.addLine(to: CGPoint(x: leaf.size.width * 0.5, y: leaf.size.height * 0.82))
+            detail.path = detailPath
+            detail.fillColor = nil
+            detail.strokeColor = cgColor(darker(leaf.color, by: 0.34), alpha: 0.62)
+            detail.lineWidth = 0.85
+            detail.lineCap = .round
+            container.addSublayer(detail)
+
+            let pos = CAKeyframeAnimation(keyPath: "position")
+            pos.values = leaf.positions.map { NSValue(point: $0) }
+            pos.calculationMode = .cubic
+
+            let tumble = CAKeyframeAnimation(keyPath: "transform")
+            tumble.values = make3DTumbleKeyframes(
+                duration: leaf.duration,
+                initialAngles: leaf.initialAngles,
+                angularVelocity: leaf.angularVelocity
+            )
+            tumble.calculationMode = .linear
+
+            let peakOpacity = min(0.95, 0.44 + 0.46 * leaf.depth)
+            let opacity = CAKeyframeAnimation(keyPath: "opacity")
+            opacity.values = [0.0, peakOpacity, peakOpacity, 0.0]
+            opacity.keyTimes = [0.0, 0.08, NSNumber(value: leaf.fadeStartFraction), 1.0]
+
+            container.add(makeGroup([pos, tumble, opacity], duration: leaf.duration, beginTime: baseTime + leaf.delay),
+                          forKey: "autumnLeaf")
+            layers.append(container)
+        }
+
+        return layers
+    }
+
+    // MARK: - 11. Pixel Motes
+
+    private func makePixelMotesLayers(for scene: PixelMotesScene, baseTime: CFTimeInterval) -> [CALayer] {
+        var layers: [CALayer] = []
+
+        for mote in scene.motes {
+            let s = CGFloat(mote.size)
+            let layer: CALayer
+
+            switch mote.glyph {
+            case .square:
+                let sq = CALayer()
+                sq.bounds = CGRect(x: 0, y: 0, width: s, height: s)
+                sq.cornerRadius = 1.0
+                sq.position = mote.positions.first ?? .zero
+                sq.backgroundColor = cgColor(mote.color)
+                sq.borderWidth = 0.6
+                sq.borderColor = cgColor(darker(mote.color, by: 0.28), alpha: 0.55)
+                sq.shadowColor = cgColor(mote.color)
+                sq.shadowRadius = 3
+                sq.shadowOpacity = 0.55
+                sq.shadowOffset = .zero
+                sq.opacity = 0
+                layer = sq
+            case .dot:
+                let dot = CALayer()
+                dot.bounds = CGRect(x: 0, y: 0, width: s, height: s)
+                dot.cornerRadius = s / 2
+                dot.position = mote.positions.first ?? .zero
+                dot.backgroundColor = cgColor(mote.color)
+                dot.borderWidth = 0.5
+                dot.borderColor = cgColor(darker(mote.color, by: 0.26), alpha: 0.50)
+                dot.shadowColor = cgColor(mote.color)
+                dot.shadowRadius = 3
+                dot.shadowOpacity = 0.55
+                dot.shadowOffset = .zero
+                dot.opacity = 0
+                layer = dot
+            case .plus:
+                let cross = CAShapeLayer()
+                cross.bounds = CGRect(x: 0, y: 0, width: s, height: s)
+                cross.position = mote.positions.first ?? .zero
+                let path = CGMutablePath()
+                path.move(to: CGPoint(x: s / 2, y: 0))
+                path.addLine(to: CGPoint(x: s / 2, y: s))
+                path.move(to: CGPoint(x: 0, y: s / 2))
+                path.addLine(to: CGPoint(x: s, y: s / 2))
+                cross.path = path
+                cross.fillColor = nil
+                cross.strokeColor = cgColor(mote.color)
+                cross.lineWidth = max(1.4, s * 0.20)
+                cross.lineCap = .square
+                cross.shadowColor = cgColor(mote.color)
+                cross.shadowRadius = 3
+                cross.shadowOpacity = 0.60
+                cross.shadowOffset = .zero
+                cross.opacity = 0
+                layer = cross
+            }
+
+            let pos = CAKeyframeAnimation(keyPath: "position")
+            pos.values = mote.positions.map { NSValue(point: $0) }
+            pos.calculationMode = .cubic
+
+            let scale = CAKeyframeAnimation(keyPath: "transform.scale")
+            scale.values = [0.35, 1.05, 1.0, 0.72]
+            scale.keyTimes = [0.0, 0.10, 0.76, 1.0]
+
+            // Crisp terminal-like appear with one subtle mid-flight blink.
+            let blinkDip = 0.42 + 0.34 * (0.5 + 0.5 * sin(mote.blinkPhase))
+            let opacity = CAKeyframeAnimation(keyPath: "opacity")
+            opacity.values = [0.0, mote.peakOpacity, mote.peakOpacity * blinkDip, mote.peakOpacity * 0.92, 0.0]
+            opacity.keyTimes = [0.0, 0.08, 0.46, 0.72, 1.0]
+
+            layer.add(makeGroup([pos, scale, opacity], duration: mote.duration, beginTime: baseTime + mote.delay),
+                      forKey: "pixelMote")
             layers.append(layer)
         }
 
@@ -1079,36 +1422,17 @@ final class ConfettiOverlay {
         return path
     }
 
-    private func balloonBodyPath(in rect: CGRect) -> CGPath {
-        let w = rect.width
-        let h = rect.height
-        let cx = rect.midX
-        let top = rect.maxY
-        let bottom = rect.minY
-        let path = CGMutablePath()
-        path.move(to: CGPoint(x: cx, y: bottom))
-        path.addCurve(
-            to: CGPoint(x: rect.minX, y: bottom + h * 0.60),
-            control1: CGPoint(x: cx - w * 0.24, y: bottom + h * 0.14),
-            control2: CGPoint(x: rect.minX, y: bottom + h * 0.36)
-        )
-        path.addCurve(
-            to: CGPoint(x: cx, y: top),
-            control1: CGPoint(x: rect.minX, y: bottom + h * 0.86),
-            control2: CGPoint(x: cx - w * 0.28, y: top)
-        )
-        path.addCurve(
-            to: CGPoint(x: rect.maxX, y: bottom + h * 0.60),
-            control1: CGPoint(x: cx + w * 0.28, y: top),
-            control2: CGPoint(x: rect.maxX, y: bottom + h * 0.86)
-        )
-        path.addCurve(
-            to: CGPoint(x: cx, y: bottom),
-            control1: CGPoint(x: rect.maxX, y: bottom + h * 0.36),
-            control2: CGPoint(x: cx + w * 0.24, y: bottom + h * 0.14)
-        )
-        path.closeSubpath()
-        return path
+    private func evenKeyTimes(count: Int) -> [NSNumber] {
+        guard count > 1 else { return [0.0] }
+        let last = Double(count - 1)
+        return (0..<count).map { NSNumber(value: Double($0) / last) }
+    }
+
+    /// CoreAnimation `.discrete` mode requires N + 1 boundary keyTimes for N values (`[0.0, ..., 1.0]`).
+    private func discreteKeyTimes(count: Int) -> [NSNumber] {
+        guard count > 0 else { return [0.0, 1.0] }
+        let total = Double(count)
+        return (0...count).map { NSNumber(value: Double($0) / total) }
     }
 
     private func sakuraPetalPath(size: CGSize) -> CGPath {
@@ -1142,23 +1466,24 @@ final class ConfettiOverlay {
         return path
     }
 
-    private func smoothPolylinePath(through points: [CGPoint]) -> CGPath {
+    private func autumnLeafPath(size: CGSize) -> CGPath {
+        let w = size.width
+        let h = size.height
+        let cx = w / 2
         let path = CGMutablePath()
-        guard let first = points.first else { return path }
-        path.move(to: first)
-        guard points.count > 1 else { return path }
-        if points.count == 2 {
-            path.addLine(to: points[1])
-            return path
-        }
-        for i in 1..<(points.count - 1) {
-            let mid = CGPoint(
-                x: (points[i].x + points[i + 1].x) * 0.5,
-                y: (points[i].y + points[i + 1].y) * 0.5
-            )
-            path.addQuadCurve(to: mid, control: points[i])
-        }
-        path.addLine(to: points[points.count - 1])
+        // Minimalist pointed oval leaf blade above a short stem base.
+        path.move(to: CGPoint(x: cx, y: h * 0.14))
+        path.addCurve(
+            to: CGPoint(x: cx, y: h),
+            control1: CGPoint(x: 0, y: h * 0.36),
+            control2: CGPoint(x: w * 0.10, y: h * 0.78)
+        )
+        path.addCurve(
+            to: CGPoint(x: cx, y: h * 0.14),
+            control1: CGPoint(x: w * 0.90, y: h * 0.78),
+            control2: CGPoint(x: w, y: h * 0.36)
+        )
+        path.closeSubpath()
         return path
     }
 }

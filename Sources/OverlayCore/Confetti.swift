@@ -99,6 +99,10 @@ public struct ConfettiParticle: Equatable {
     public let angularVelocity: (x: Double, y: Double, z: Double)
     /// Normalized time [0, 1] at which opacity begins fading to zero.
     public let fadeStartFraction: Double
+    /// Subtle depth factor (0.78...1.12) controlling visual weight and opacity.
+    public let depth: Double
+    /// Metallic foil flag for subtle specular glint during 3D paper tumble.
+    public let isFoil: Bool
 
     public static func == (lhs: ConfettiParticle, rhs: ConfettiParticle) -> Bool {
         lhs.cannon == rhs.cannon
@@ -115,13 +119,15 @@ public struct ConfettiParticle: Equatable {
             && lhs.angularVelocity.y == rhs.angularVelocity.y
             && lhs.angularVelocity.z == rhs.angularVelocity.z
             && lhs.fadeStartFraction == rhs.fadeStartFraction
+            && lhs.depth == rhs.depth
+            && lhs.isFoil == rhs.isFoil
     }
 }
 
 /// Generates dual bottom-corner cannon bursts with closed-form air drag, gentle flutter sway, and 3D tumble.
 public enum ConfettiBurstSpec {
     public static let particlesPerCannon = 120
-    public static let positionSampleCount = 16
+    public static let positionSampleCount = 24
 
     /// Cohesive festive palette tuned for readability on both dark and light macOS desktops.
     public static let palette: [ConfettiColor] = [
@@ -236,18 +242,23 @@ public enum ConfettiBurstSpec {
             z: Double.random(in: 2.0...6.5, using: &rng) * direction
         )
         let fadeStartFraction = Double.random(in: 0.68...0.78, using: &rng)
+        let depth = Double.random(in: 0.78...1.12, using: &rng)
+        let scaledSize = CGSize(width: size.width * depth, height: size.height * depth)
+        let isFoil = index % 4 == 0
 
         return ConfettiParticle(
             cannon: cannon,
             shape: shape,
             color: color,
-            size: size,
+            size: scaledSize,
             delay: delay,
             duration: duration,
             positions: positions,
             initialAngles: initialAngles,
             angularVelocity: angularVelocity,
-            fadeStartFraction: fadeStartFraction
+            fadeStartFraction: fadeStartFraction,
+            depth: depth,
+            isFoil: isFoil
         )
     }
 }

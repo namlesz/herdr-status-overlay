@@ -1006,6 +1006,15 @@ do {
         from: Data("{\"celebrationEffect\":\"nonexistent\",\"confettiOnComplete\":false}".utf8)
     )
     check(corruptSelection.celebrationEffect == .off, "unknown celebrationEffect string falls back safely to off")
+    for removed in ["balloons", "starlightRain", "pulseRings", "meteorShower", "rainbow", "nuclearBlast", "streamers"] {
+        check(CelebrationEffect(rawValue: removed) == nil, "removed effect \(removed) is no longer registered")
+        let migrated = try! JSONDecoder().decode(
+            PanelState.self,
+            from: Data("{\"celebrationEffect\":\"\(removed)\",\"confettiOnComplete\":true}".utf8)
+        )
+        check(migrated.celebrationEffect == .fixed(.confetti),
+              "saved removed effect \(removed) falls back cleanly to fixed confetti when enabled")
+    }
 
     for selection in [CelebrationSelection.off, .random] + CelebrationEffect.allCases.map(CelebrationSelection.fixed) {
         var state = PanelState()
@@ -1045,45 +1054,79 @@ do {
         case .fireworks(let s):
             check(s.shells.count == FireworksSpec.shellCount && s.shells.allSatisfy { shell in
                 shell.sparks.count == FireworksSpec.sparksPerShell
-                    && shell.sparks.allSatisfy { $0.positions.allSatisfy { $0.x.isFinite && $0.y.isFinite } && $0.angles.count == $0.positions.count }
-            }, "fireworks emits balanced shells with finite spark trajectories")
-        case .meteorShower(let s):
-            check(s.meteors.count == MeteorShowerSpec.meteorCount && s.motes.count == MeteorShowerSpec.meteorCount * MeteorShowerSpec.motesPerMeteor,
-                  "meteor shower emits meteors and stardust motes")
+                    && shell.sparks.allSatisfy { spark in
+                        spark.positions.allSatisfy { $0.x.isFinite && $0.y.isFinite }
+                            && spark.angles.count == spark.positions.count
+                            && spark.speedScales.count == spark.positions.count
+                            && zip(spark.angles, spark.angles.dropFirst()).allSatisfy { abs($1 - $0) < .pi }
+                    }
+            }, "fireworks emits balanced shells with unwrapped spark angles and finite trajectories")
         case .bubbles(let s):
-            check(s.bubbles.count == BubblesSpec.bubbleCount && s.bubbles.allSatisfy { $0.positions.last!.y > $0.positions.first!.y },
-                  "bubbles rise upward across the display")
-        case .balloons(let s):
-            check(s.balloons.count == BalloonsSpec.balloonCount && s.balloons.allSatisfy {
-                $0.positions.last!.y > screenSize.height && $0.tiltAngles.count == $0.positions.count
-            }, "balloons float upward past the top edge with tilt keyframes")
-        case .starlightRain(let s):
-            check(s.stars.count == StarlightRainSpec.starCount && s.stars.allSatisfy {
-                ($0.points == 4 || $0.points == 5) && $0.positions.last!.y < $0.positions.first!.y
-            }, "starlight rain falls downward with 4- and 5-point stars")
+            check(s.bubbles.count == BubblesSpec.bubbleCount && s.bubbles.allSatisfy {
+                $0.positions.last!.y > $0.positions.first!.y && $0.wobbleCycles > 0
+            }, "bubbles rise upward across the display with organic wobble")
         case .aurora(let s):
-            check(s.bands.count == AuroraSpec.bandCount && s.motes.count == AuroraSpec.moteCount
-                  && s.bands.allSatisfy { $0.peakOpacity > 0 && $0.peakOpacity <= 0.65 },
-                  "aurora emits translucent bands and drifting motes")
-        case .pulseRings(let s):
-            check(s.rings.count == PulseRingsSpec.waveCount * PulseRingsSpec.ringsPerWave
-                  && s.rings.prefix(PulseRingsSpec.ringsPerWave).allSatisfy { $0.center == mascotOrigin },
-                  "pulse rings anchor the primary wave at the mascot origin when inside screen bounds")
-        case .streamers(let s):
-            let leftCount = s.ribbons.filter { $0.cannon == .bottomLeft }.count
-            let rightCount = s.ribbons.filter { $0.cannon == .bottomRight }.count
-            check(leftCount == StreamersSpec.ribbonsPerCannon && rightCount == StreamersSpec.ribbonsPerCannon
-                  && s.ribbons.allSatisfy { $0.points.count == StreamersSpec.pathSampleCount && $0.points.allSatisfy { $0.x.isFinite && $0.y.isFinite } },
-                  "streamers emit balanced curled ribbons from both bottom corners")
+            check(s.curtains.count == AuroraSpec.curtainCount && s.motes.count == AuroraSpec.moteCount
+                  && s.curtains.allSatisfy { $0.peakOpacity > 0 && $0.peakOpacity <= 0.65 },
+                  "aurora emits translucent vertical curtains and drifting motes")
+        case .cyberpunkGlitch(let s):
+            check(s.slices.count == CyberpunkGlitchSpec.sliceCount
+                  && s.blocks.count == CyberpunkGlitchSpec.blockCount
+                  && s.scanWaves.count == CyberpunkGlitchSpec.scanWaveCount
+                  && s.screenFlickerSteps.first == 0.0 && s.screenFlickerSteps.last == 0.0
+                  && s.slices.allSatisfy { $0.opacitySteps.first == 0.0 && $0.opacitySteps.last == 0.0 && $0.chromaticOffset > 0 }
+                  && s.blocks.allSatisfy { $0.opacitySteps.first == 0.0 && $0.opacitySteps.last == 0.0 },
+                  "cyberpunk glitch emits stepped screen flicker, RGB-split slices, corruption blocks and scan waves")
         case .bouncyBalls(let s):
             check(s.balls.count == BouncyBallsSpec.ballsPerSide * 2 && s.balls.allSatisfy { ball in
                 !ball.bounceFractions.isEmpty
+                    && ball.bounceXs.count == ball.bounceFractions.count
+                    && ball.positionKeyTimes.count == ball.positions.count
+                    && ball.positionKeyTimes.first == 0.0 && ball.positionKeyTimes.last == 1.0
+                    && zip(ball.positionKeyTimes, ball.positionKeyTimes.dropFirst()).allSatisfy { $1 > $0 }
                     && ball.positions.allSatisfy { $0.x.isFinite && $0.y.isFinite && Double($0.y) >= ball.radius - 0.01 }
-            }, "bouncy balls bounce cleanly off the bottom edge without tunneling below floor")
+                    && zip(ball.bounceFractions, ball.bounceXs).allSatisfy { frac, bx in
+                        zip(ball.positionKeyTimes, ball.positions).contains { kt, pt in
+                            abs(kt - frac) < 1e-4 && abs(Double(pt.x) - bx) < 0.5 && abs(Double(pt.y) - ball.radius) < 0.01
+                        }
+                    }
+            }, "bouncy balls bounce cleanly off the bottom edge with exact impact keyTimes and floor contact coordinates")
         case .sakuraPetals(let s):
+            let dir: Double = s.flowsRight ? 1.0 : -1.0
             check(s.petals.count == SakuraPetalsSpec.petalCount && s.petals.allSatisfy {
-                $0.positions.last!.x > $0.positions.first!.x && $0.positions.last!.y < $0.positions.first!.y
-            }, "sakura petals drift diagonally downward with the breeze")
+                (Double($0.positions.last!.x - $0.positions.first!.x) * dir) > 0
+                    && $0.positions.last!.y < $0.positions.first!.y
+                    && $0.depth >= 0.5 && $0.depth <= 1.25
+            }, "sakura petals drift diagonally downward with wind direction and depth parallax")
+        case .embers(let s):
+            check(s.embers.count == EmbersSpec.emberCount && s.embers.allSatisfy {
+                $0.positions.count == EmbersSpec.positionSampleCount
+                    && $0.positions.allSatisfy { $0.x.isFinite && $0.y.isFinite }
+                    && $0.positions.last!.y > $0.positions.first!.y
+            }, "warm embers rise buoyantly upward with finite trajectories")
+        case .sunlitDust(let s):
+            let bokeh = s.motes.filter(\.isBokeh)
+            let specks = s.motes.filter { !$0.isBokeh }
+            check(bokeh.count == SunlitDustSpec.bokehCount && specks.count == SunlitDustSpec.speckCount
+                  && s.motes.allSatisfy { $0.positions.count == SunlitDustSpec.positionSampleCount && $0.positions.allSatisfy { $0.x.isFinite && $0.y.isFinite } },
+                  "sunlit dust emits layered soft bokeh discs and fine specks")
+        case .autumnLeaves(let s):
+            let dir: Double = s.flowsRight ? 1.0 : -1.0
+            check(s.leaves.count == AutumnLeavesSpec.leafCount && s.leaves.allSatisfy {
+                (Double($0.positions.last!.x - $0.positions.first!.x) * dir) > 0
+                    && $0.positions.last!.y < $0.positions.first!.y
+                    && $0.depth >= 0.5 && $0.depth <= 1.25
+            }, "autumn leaves glide diagonally downward with aerodynamic flutter and parallax")
+        case .pixelMotes(let s):
+            let glyphs = Set(s.motes.map(\.glyph))
+            check(s.motes.count == PixelMotesSpec.moteCount
+                  && glyphs.count == PixelMoteGlyph.allCases.count
+                  && s.anchor == mascotOrigin
+                  && s.motes.allSatisfy { $0.positions.count == PixelMotesSpec.positionSampleCount && $0.positions.allSatisfy { $0.x.isFinite && $0.y.isFinite } },
+                  "pixel motes emit all glyph kinds anchored cleanly around mascot origin")
+            let fallback = PixelMotesSpec.makeScene(in: screenSize, origin: nil, using: &rng)
+            check(!fallback.isEmpty && fallback.anchor.x > 0 && fallback.anchor.y > 0,
+                  "pixel motes fall back safely when no mascot origin is supplied")
         }
     }
 }

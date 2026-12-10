@@ -568,16 +568,59 @@ struct OverlayLayoutCheck {
         let restoredFixed = PanelController(stateFile: url)
         require(restoredFixed.celebrationEffect == .fixed(.fireworks) && !confettiPanel.isVisible,
                 "fixed celebration effect persists across restart without showing a window")
+        func validateKeyframes(in animation: CAAnimation, effect: CelebrationEffect) {
+            if let group = animation as? CAAnimationGroup {
+                for child in group.animations ?? [] {
+                    validateKeyframes(in: child, effect: effect)
+                }
+            } else if let kf = animation as? CAKeyframeAnimation, let values = kf.values, let keyTimes = kf.keyTimes {
+                let times = keyTimes.map(\.doubleValue)
+                if kf.calculationMode == .discrete {
+                    require(times.count == values.count + 1 && times.first == 0.0 && times.last == 1.0
+                            && zip(times, times.dropFirst()).allSatisfy { $1 > $0 },
+                            "\(effect.rawValue) discrete keyframe animation uses N+1 strictly increasing boundaries")
+                } else {
+                    require(times.count == values.count && times.first == 0.0 && times.last == 1.0
+                            && zip(times, times.dropFirst()).allSatisfy { $1 >= $0 },
+                            "\(effect.rawValue) keyframe animation uses N monotonic keyTimes in [0, 1]")
+                }
+            }
+        }
         for effect in CelebrationEffect.allCases {
             let scene = CelebrationScene.make(effect: effect, in: CGSize(width: 1440, height: 900), origin: CGPoint(x: 400, y: 600))
             let layers = confettiOverlay.buildLayers(for: scene, baseTime: 0)
             require(!layers.isEmpty && layers.allSatisfy { ($0.animationKeys() ?? []).isEmpty == false },
                     "\(effect.rawValue) builds animated CoreAnimation layers without displaying a window")
+            for layer in layers {
+                for key in layer.animationKeys() ?? [] {
+                    if let anim = layer.animation(forKey: key) {
+                        validateKeyframes(in: anim, effect: effect)
+                    }
+                }
+            }
+            if case .bubbles(let bubblesScene) = scene {
+                let rings = layers.filter { $0.animation(forKey: "bubblePop") != nil }
+                let droplets = layers.filter { $0.animation(forKey: "bubbleDroplet") != nil }
+                require(rings.count == bubblesScene.bubbles.count && droplets.count == bubblesScene.bubbles.count * 5,
+                        "bubbles emit one pop ring and five droplets per bubble")
+                for (index, (bubble, ring)) in zip(bubblesScene.bubbles, rings).enumerated() {
+                    let expectedTime = bubble.delay + bubble.duration
+                    let ringBegin = ring.animation(forKey: "bubblePop")?.beginTime ?? -1
+                    require(abs(ringBegin - expectedTime) < 1e-4 && ring.position == bubble.positions.last,
+                            "bubble pop ring aligns in both time and position with the bubble's final point")
+                    let groupDroplets = droplets[(index * 5)..<(index * 5 + 5)]
+                    require(groupDroplets.allSatisfy { drop in
+                        let dropBegin = drop.animation(forKey: "bubbleDroplet")?.beginTime ?? -1
+                        let dist = hypot(drop.position.x - ring.position.x, drop.position.y - ring.position.y)
+                        return abs(dropBegin - expectedTime) < 1e-4 && abs(dist - bubble.diameter * 0.48) < 1.0
+                    }, "bubble pop droplets start at the exact pop time around the bubble perimeter")
+                }
+            }
         }
         controller.setCelebrationEffect(.off, preview: false)
         require(controller.celebrationEffect == .off && !controller.isConfettiOnCompleteEnabled,
                 "setting celebration effect to off disables completion effects")
 
-        print("Overlay AppKit layout checks passed (four directions, dynamic badge, restoration, both scrollbar styles, edge dragging and all 11 celebration effects).")
+        print("Overlay AppKit layout checks passed (four directions, dynamic badge, restoration, both scrollbar styles, edge dragging and all \(CelebrationEffect.allCases.count) celebration effects).")
     }
 }
