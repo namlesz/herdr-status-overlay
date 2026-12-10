@@ -1108,8 +1108,13 @@ do {
             let bokeh = s.motes.filter(\.isBokeh)
             let specks = s.motes.filter { !$0.isBokeh }
             check(bokeh.count == SunlitDustSpec.bokehCount && specks.count == SunlitDustSpec.speckCount
-                  && s.motes.allSatisfy { $0.positions.count == SunlitDustSpec.positionSampleCount && $0.positions.allSatisfy { $0.x.isFinite && $0.y.isFinite } },
-                  "sunlit dust emits layered soft bokeh discs and fine specks")
+                  && s.motes.allSatisfy { mote in
+                      let minChannel = min(mote.color.red, min(mote.color.green, mote.color.blue))
+                      return mote.positions.count == SunlitDustSpec.positionSampleCount
+                          && mote.positions.allSatisfy { $0.x.isFinite && $0.y.isFinite }
+                          && minChannel <= 0.55
+                  },
+                  "sunlit dust emits layered soft bokeh discs and fine specks with light-background contrast")
         case .autumnLeaves(let s):
             let dir: Double = s.flowsRight ? 1.0 : -1.0
             check(s.leaves.count == AutumnLeavesSpec.leafCount && s.leaves.allSatisfy {

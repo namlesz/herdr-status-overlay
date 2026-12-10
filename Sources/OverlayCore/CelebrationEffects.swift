@@ -1117,16 +1117,17 @@ public struct SunlitDustScene: Equatable {
 }
 
 public enum SunlitDustSpec {
-    public static let speckCount = 44
-    public static let bokehCount = 18
+    public static let speckCount = 52
+    public static let bokehCount = 22
     public static let positionSampleCount = 20
 
+    /// Rich golden-hour and optical-prism tones tuned to stay clearly legible on both pure white and dark desktops.
     public static let palette: [ConfettiColor] = [
-        ConfettiColor(red: 1.00, green: 0.90, blue: 0.64), // warm champagne
-        ConfettiColor(red: 0.96, green: 0.80, blue: 0.48), // sunlit amber-gold
-        ConfettiColor(red: 0.91, green: 0.88, blue: 0.80), // warm pearl ivory
-        ConfettiColor(red: 0.74, green: 0.88, blue: 0.98), // cool sky glint
-        ConfettiColor(red: 0.98, green: 0.80, blue: 0.74), // soft peach reflection
+        ConfettiColor(red: 0.94, green: 0.68, blue: 0.14), // honey gold
+        ConfettiColor(red: 0.92, green: 0.52, blue: 0.12), // warm sunlit amber
+        ConfettiColor(red: 0.82, green: 0.60, blue: 0.22), // antique champagne
+        ConfettiColor(red: 0.26, green: 0.64, blue: 0.92), // optical prism azure
+        ConfettiColor(red: 0.88, green: 0.46, blue: 0.50), // warm rose-gold flare
     ]
 
     public static func makeScene<G: RandomNumberGenerator>(
@@ -1172,13 +1173,13 @@ public enum SunlitDustSpec {
                 duration: duration,
                 positions: positions,
                 shimmerPhase: Double.random(in: 0...(2 * .pi), using: &rng),
-                peakOpacity: Double.random(in: 0.24...0.40, using: &rng)
+                peakOpacity: Double.random(in: 0.44...0.64, using: &rng)
             ))
         }
 
         // 2. Crisp luminous floating dust specks catching the sunbeam.
         for i in 0..<speckCount {
-            let size = Double.random(in: 2.8...6.0, using: &rng)
+            let size = Double.random(in: 3.6...7.2, using: &rng)
             let sx = width * Double.random(in: 0.04...0.96, using: &rng)
             let sy = height * Double.random(in: 0.06...0.94, using: &rng)
             let dx = dir * width * Double.random(in: 0.08...0.22, using: &rng)
@@ -1207,7 +1208,7 @@ public enum SunlitDustSpec {
                 duration: duration,
                 positions: positions,
                 shimmerPhase: Double.random(in: 0...(2 * .pi), using: &rng),
-                peakOpacity: Double.random(in: 0.72...0.95, using: &rng)
+                peakOpacity: Double.random(in: 0.82...0.98, using: &rng)
             ))
         }
 

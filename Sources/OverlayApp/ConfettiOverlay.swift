@@ -1128,7 +1128,7 @@ final class ConfettiOverlay {
             let layer: CALayer
 
             if mote.isBokeh {
-                // Soft out-of-focus lens bokeh disc with delicate luminous rim and faint darker edge for white desktops.
+                // Soft out-of-focus lens bokeh disc: glowing tinted fill + crisp optical rim visible on white and dark desktops.
                 let disc = CAGradientLayer()
                 disc.type = .radial
                 disc.bounds = CGRect(x: 0, y: 0, width: d, height: d)
@@ -1138,30 +1138,39 @@ final class ConfettiOverlay {
                 disc.startPoint = CGPoint(x: 0.5, y: 0.5)
                 disc.endPoint = CGPoint(x: 1.0, y: 1.0)
                 disc.colors = [
-                    cgColor(mote.color, alpha: 0.30),
-                    cgColor(mote.color, alpha: 0.48),
-                    cgColor(lighter(mote.color, by: 0.32), alpha: 0.58),
-                    cgColor(mote.color, alpha: 0.0),
+                    cgColor(lighter(mote.color, by: 0.22), alpha: 0.24),
+                    cgColor(mote.color, alpha: 0.44),
+                    cgColor(mote.color, alpha: 0.68),
+                    cgColor(darker(mote.color, by: 0.16), alpha: 0.18),
                 ]
-                disc.locations = [0.0, 0.66, 0.88, 1.0]
-                disc.borderWidth = 0.85
-                disc.borderColor = cgColor(darker(mote.color, by: 0.34), alpha: 0.38)
+                disc.locations = [0.0, 0.58, 0.86, 1.0]
+                disc.borderWidth = 1.4
+                disc.borderColor = cgColor(darker(mote.color, by: 0.22), alpha: 0.82)
                 disc.opacity = 0
                 layer = disc
             } else {
-                // Crisp sunlit dust speck with soft aura.
+                // Crisp sunlit dust speck: saturated golden/prism core with dark-tinted rim and warm aura.
                 let speck = CALayer()
                 speck.bounds = CGRect(x: 0, y: 0, width: d, height: d)
                 speck.cornerRadius = d / 2
                 speck.position = mote.positions.first ?? .zero
-                speck.backgroundColor = cgColor(lighter(mote.color, by: 0.30))
-                speck.borderWidth = 0.5
-                speck.borderColor = cgColor(darker(mote.color, by: 0.24), alpha: 0.48)
+                speck.backgroundColor = cgColor(mote.color)
+                speck.borderWidth = 1.0
+                speck.borderColor = cgColor(darker(mote.color, by: 0.36), alpha: 0.88)
                 speck.shadowColor = cgColor(mote.color)
-                speck.shadowRadius = 3.5
-                speck.shadowOpacity = 0.72
+                speck.shadowRadius = 4.0
+                speck.shadowOpacity = 0.68
                 speck.shadowOffset = .zero
                 speck.opacity = 0
+
+                // Subtle luminous pinpoint center so specks still sparkle brightly on dark wallpapers.
+                let glint = CALayer()
+                let glintSize = max(1.6, d * 0.42)
+                glint.bounds = CGRect(x: 0, y: 0, width: glintSize, height: glintSize)
+                glint.cornerRadius = glintSize / 2
+                glint.position = CGPoint(x: d * 0.44, y: d * 0.56)
+                glint.backgroundColor = NSColor.white.withAlphaComponent(0.75).cgColor
+                speck.addSublayer(glint)
                 layer = speck
             }
 
