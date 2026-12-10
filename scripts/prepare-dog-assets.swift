@@ -73,12 +73,15 @@ func load(_ name: String) -> CGImage {
 }
 
 /// Premultiplied RGBA cell with green keyed out (feathered) and green spill removed. Rows run top-down.
-func key(_ sheet: [UInt8], sheetName: String, column: Int, row: Int) -> (pixels: [UInt8], box: Box) {
+func key(_ sheet: [UInt8], sheetName: String, column: Int, row: Int, xOffset: Int = 0) -> (pixels: [UInt8], box: Box) {
     var pixels = [UInt8](repeating: 0, count: cell * cell * 4)
     var box = Box()
+    let sheetWidth = cell * 2
     for y in 0..<cell {
         for x in 0..<cell {
-            let source = ((row * cell + y) * cell * 2 + column * cell + x) * 4
+            let srcX = column * cell + xOffset + x
+            if srcX < 0 || srcX >= sheetWidth { continue }
+            let source = ((row * cell + y) * sheetWidth + srcX) * 4
             let r = Int(sheet[source]), g = Int(sheet[source + 1]), b = Int(sheet[source + 2])
             let greenness = g - max(r, b)
             var alpha = 1 - Double(greenness - 12) / Double(70 - 12)
@@ -123,10 +126,15 @@ func write(_ image: CGImage, to url: URL) {
 }
 
 func opaqueStats(_ pixels: [UInt8]) -> (area: Double, cx: Double, cy: Double, box: Box) {
+    opaqueStatsInRegion(pixels)
+}
+
+func opaqueStatsInRegion(_ pixels: [UInt8], xMin: Int = 0, xMax: Int = canvas,
+                         yMin: Int = 0, yMax: Int = canvas) -> (area: Double, cx: Double, cy: Double, box: Box) {
     var sumX = 0.0, sumY = 0.0, area = 0.0
     var box = Box()
-    for y in 0..<canvas {
-        for x in 0..<canvas {
+    for y in max(0, yMin)..<min(canvas, yMax) {
+        for x in max(0, xMin)..<min(canvas, xMax) {
             let a = Double(pixels[(y * canvas + x) * 4 + 3]) / 255.0
             if a > 0.15 {
                 area += a
@@ -137,6 +145,28 @@ func opaqueStats(_ pixels: [UInt8]) -> (area: Double, cx: Double, cy: Double, bo
         }
     }
     return (area, sumX / max(1, area), sumY / max(1, area), box)
+}
+
+func alignRegionBottom(_ img: CGImage, to targetBottom: Int, xMin: Int = 0, xMax: Int = canvas,
+                       targetCx: Double? = nil) -> CGImage {
+    let st = opaqueStatsInRegion(rgba(img), xMin: xMin, xMax: xMax)
+    guard !st.box.isEmpty else { return img }
+    let dx = targetCx.map { $0 - st.cx } ?? 0
+    let dy = Double(targetBottom - st.box.maxY)
+    return transformClamped(img, scale: 1.0, dx: dx, dyTopDown: dy)
+}
+
+func hindPawsAnchorMap(_ pixels: [UInt8], yMin: Int, leftMaxX: Int = 185, rightMinX: Int = 360) -> [Float] {
+    var m = [Float](repeating: 0, count: canvas * canvas)
+    for y in yMin..<canvas {
+        for x in 0..<canvas {
+            if x >= leftMaxX && x < rightMinX { continue }
+            let p = (y * canvas + x) * 4
+            let a = Float(pixels[p + 3]) / 255.0
+            if a > 0.2 { m[y * canvas + x] = a }
+        }
+    }
+    return m
 }
 
 func visibleBox(_ pixels: [UInt8], width: Int, height: Int) -> Box {
@@ -516,7 +546,13 @@ do {
 
 // Pair scenes use their own shared scale; extra sheets and anchor-locking match the base pair scale.
 let pairLoaded = Dictionary(uniqueKeysWithValues: Set(pairGroups.map(\.sheet)).map { ($0, rgba(load($0))) })
-let pairKeyed = pairGroups.map { group in group.frames.map { key(pairLoaded[group.sheet]!, sheetName: group.sheet, column: $0.column, row: $0.row) } }
+let pairKeyed = pairGroups.map { group in
+    group.frames.map { frame in
+        // Cell (0, 1) of pair-exit-sheet extends 10 px past x=512 into the green gap (x=523..538) before cell (1, 1).
+        let xOffset = (group.sheet == "pair-exit-sheet" && frame.column == 0 && frame.row == 1) ? 20 : 0
+        return key(pairLoaded[group.sheet]!, sheetName: group.sheet, column: frame.column, row: frame.row, xOffset: xOffset)
+    }
+}
 let pairUnions = pairKeyed.map { cells in cells.dropFirst().reduce(into: cells[0].box) { $0.add($1.box) } }
 let pairLargest = pairUnions.map { max($0.width, $0.height) }.max()!
 let pairScale = Double(canvas - padding * 2) / Double(pairLargest)
@@ -533,102 +569,239 @@ for (index, group) in pairGroups.enumerated() {
     }
 }
 
-func cutExtraPairSheet(_ sheet: String, matchBaseNames: [String]) -> [CGImage] {
-    let baseArea = matchBaseNames.map { opaqueStats(rgba(frameMap[$0]!)).area }.reduce(0, +) / Double(matchBaseNames.count)
+func cutExtraPairCells(_ sheet: String, cells: [(Int, Int)] = [(0, 0), (1, 0), (0, 1), (1, 1)],
+                       xOffsets: [Int]? = nil,
+                       matchBaseNames: [String]? = nil,
+                       scaleRegionRef: (image: CGImage, xMax: Int)? = nil) -> [CGImage] {
     let source = rgba(load(sheet))
-    let raw = (0..<4).map { idx -> CGImage in
-        let k = key(source, sheetName: sheet, column: idx % 2, row: idx / 2)
+    let raw = cells.enumerated().map { idx, cellPos -> CGImage in
+        let xOffset = xOffsets?[idx] ?? 0
+        let k = key(source, sheetName: sheet, column: cellPos.0, row: cellPos.1, xOffset: xOffset)
         return transformClamped(image(k.pixels, width: cell, height: cell), scale: pairScale)
     }
+    if let ref = scaleRegionRef {
+        let refArea = opaqueStatsInRegion(rgba(ref.image), xMax: ref.xMax).area
+        return raw.map { img in
+            let cellArea = opaqueStatsInRegion(rgba(img), xMax: ref.xMax).area
+            let boost = min(1.12, max(0.88, sqrt(refArea / max(1, cellArea))))
+            return abs(boost - 1.0) < 0.015 ? img : transformClamped(img, scale: boost)
+        }
+    }
+    guard let matchBaseNames, !matchBaseNames.isEmpty else { return raw }
+    let baseArea = matchBaseNames.map { opaqueStats(rgba(frameMap[$0]!)).area }.reduce(0, +) / Double(matchBaseNames.count)
     let avgArea = raw.map { opaqueStats(rgba($0)).area }.reduce(0, +) / Double(raw.count)
     let boost = min(1.12, max(0.88, sqrt(baseArea / max(1, avgArea))))
     return raw.map { abs(boost - 1.0) < 0.015 ? $0 : transformClamped($0, scale: boost) }
 }
 
-// Pair 1. PAIR-CHASE: Align all 8 bounding frames along a smooth horizontal center & subtle vertical bounce.
+// Pair 1. PAIR-CHASE: Align all 4 dynamic gallop frames along a smooth horizontal center & bounding arc.
 do {
     let baseNames = (0..<4).map { "pair-chase-\($0)" }
     let baseStats = baseNames.map { opaqueStats(rgba(frameMap[$0]!)) }
     let targetCy = baseStats.map(\.cy).reduce(0, +) / Double(baseStats.count)
-    let mids = cutExtraPairSheet("pair-chase-extra-sheet", matchBaseNames: baseNames)
-    let items: [(String, CGImage, Double)] = [
-        ("pair-chase-0",     frameMap["pair-chase-0"]!, -3.0),
-        ("pair-chase-mid-0", mids[0],                   +3.0),
-        ("pair-chase-1",     frameMap["pair-chase-1"]!, -4.0),
-        ("pair-chase-mid-1", mids[1],                   +2.0),
-        ("pair-chase-2",     frameMap["pair-chase-2"]!, -3.0),
-        ("pair-chase-mid-2", mids[2],                   +3.0),
-        ("pair-chase-3",     frameMap["pair-chase-3"]!, -4.0),
-        ("pair-chase-mid-3", mids[3],                   +2.0),
+    let arcOffsets: [(String, Double)] = [
+        ("pair-chase-0", -8.0),
+        ("pair-chase-1", +4.0),
+        ("pair-chase-2", +6.0),
+        ("pair-chase-3", -2.0),
     ]
-    for (name, img, dy) in items {
+    for (name, dy) in arcOffsets {
+        let img = frameMap[name]!
         let st = opaqueStats(rgba(img))
         store(name, transformClamped(img, scale: 1.0, dx: 256.0 - st.cx, dyTopDown: (targetCy + dy) - st.cy))
     }
 }
 
-// Pair 2. PAIR-TUG: Lock the extra frames to pair-tug-0's planted paws.
-// shortcut: the base frames stay as originally cut and the mid frames are not played yet (they jump off the
-// ground line); re-anchor them before adding them back to PairActivity.tug.
+// Pair 2. PAIR-TUG: Pre-align all 8 frames to a shared ground line and lock stationary hind paws (zero vertical jump).
 do {
     let baseNames = (0..<4).map { "pair-tug-\($0)" }
-    let map: ([UInt8]) -> [Float] = { pawsAnchorMap($0, yMin: 365) }
-    let ref = map(rgba(frameMap["pair-tug-0"]!))
-    for (idx, img) in cutExtraPairSheet("pair-tug-extra-sheet", matchBaseNames: baseNames).enumerated() {
-        store("pair-tug-mid-\(idx)", lockAnchor(candidate: img, to: ref, yStart: 365, yEnd: 495, featureMap: map))
+    let refSt = opaqueStats(rgba(frameMap["pair-tug-0"]!))
+    let targetBottom = refSt.box.maxY
+    let map: ([UInt8]) -> [Float] = { hindPawsAnchorMap($0, yMin: 380, leftMaxX: 185, rightMinX: 365) }
+    let refImg = alignRegionBottom(frameMap["pair-tug-0"]!, to: targetBottom, targetCx: 256.0)
+    store("pair-tug-0", refImg)
+    let ref = map(rgba(refImg))
+    for i in 1..<4 {
+        let name = "pair-tug-\(i)"
+        let pre = alignRegionBottom(frameMap[name]!, to: targetBottom, targetCx: 256.0)
+        let locked = lockAnchor(candidate: pre, to: ref, yStart: 380, yEnd: 495, featureMap: map)
+        store(name, alignRegionBottom(locked, to: targetBottom))
+    }
+    for (idx, img) in cutExtraPairCells("pair-tug-extra-sheet", matchBaseNames: baseNames).enumerated() {
+        let pre = alignRegionBottom(img, to: targetBottom, targetCx: 256.0)
+        let locked = lockAnchor(candidate: pre, to: ref, yStart: 380, yEnd: 495, featureMap: map)
+        store("pair-tug-mid-\(idx)", alignRegionBottom(locked, to: targetBottom))
     }
 }
 
-// Pair 3. PAIR-FETCH: Lock the extra frames to pair-fetch-0's planted paws.
-// shortcut: same as pair-tug; base frames stay as cut, mid frames wait for re-anchoring.
+// Pair 3. PAIR-FETCH: Anchor the dynamic ball-toss & leap frames strictly to the left cream dog's planted hind paws.
 do {
-    let baseNames = (0..<4).map { "pair-fetch-\($0)" }
-    let map: ([UInt8]) -> [Float] = { pawsAnchorMap($0, yMin: 375) }
-    let ref = map(rgba(frameMap["pair-fetch-0"]!))
-    for (idx, img) in cutExtraPairSheet("pair-fetch-extra-sheet", matchBaseNames: baseNames).enumerated() {
-        store("pair-fetch-mid-\(idx)", lockAnchor(candidate: img, to: ref, yStart: 375, yEnd: 495, featureMap: map))
+    let refSt = opaqueStatsInRegion(rgba(frameMap["pair-fetch-0"]!), xMax: 165)
+    let targetBottom = max(476, refSt.box.maxY)
+    let map: ([UInt8]) -> [Float] = { pawsAnchorMap($0, yMin: 350, xMax: 165) }
+    let refImg = alignRegionBottom(frameMap["pair-fetch-0"]!, to: targetBottom, xMax: 165)
+    store("pair-fetch-0", refImg)
+    let ref = map(rgba(refImg))
+    let refLeftCx = opaqueStatsInRegion(rgba(refImg), xMax: 165, yMin: 350).cx
+    for i in 1..<4 {
+        let name = "pair-fetch-\(i)"
+        let pre = alignRegionBottom(frameMap[name]!, to: targetBottom, xMax: 165, targetCx: refLeftCx)
+        let locked = lockAnchor(candidate: pre, to: ref, yStart: 350, yEnd: 495, featureMap: map)
+        store(name, alignRegionBottom(locked, to: targetBottom, xMax: 165))
     }
 }
 
-// Pair 4. PAIR-HOP: Lock planted hind paws across all 8 pair-hop frames.
+func clearLowerLeftBleed(_ img: CGImage, xCut: Int, yStart: Int) -> CGImage {
+    var pixels = rgba(img)
+    for y in max(0, yStart)..<img.height {
+        for x in 0..<min(xCut, img.width) {
+            let p = (y * img.width + x) * 4
+            pixels[p] = 0; pixels[p + 1] = 0; pixels[p + 2] = 0; pixels[p + 3] = 0
+        }
+    }
+    return image(pixels, width: img.width, height: img.height)
+}
+
+// Pair 4. PAIR-WRESTLE: Normalize cell 0's slightly larger scale to match cells 1..3, then anchor to left hind paws.
+// Keep targetBottom at 460 so low front/belly-roll paws stay well above the 6 px bottom margin and never clamp the anchor.
+do {
+    let otherAvgArea = (1..<4).map { opaqueStats(rgba(frameMap["pair-wrestle-\($0)"]!)).area }.reduce(0, +) / 3.0
+    let w0Area = opaqueStats(rgba(frameMap["pair-wrestle-0"]!)).area
+    let w0Boost = min(1.0, max(0.86, sqrt(otherAvgArea / max(1, w0Area))))
+    let scaled0 = abs(w0Boost - 1.0) < 0.02 ? frameMap["pair-wrestle-0"]! : transformClamped(frameMap["pair-wrestle-0"]!, scale: w0Boost)
+
+    let targetBottom = 460
+    let map: ([UInt8]) -> [Float] = { pawsAnchorMap($0, yMin: 340, xMax: 165) }
+    let refImg = alignRegionBottom(scaled0, to: targetBottom, xMax: 165)
+    store("pair-wrestle-0", refImg)
+    let ref = map(rgba(refImg))
+    let refLeftCx = opaqueStatsInRegion(rgba(refImg), xMax: 165, yMin: 340).cx
+    for i in 1..<4 {
+        let name = "pair-wrestle-\(i)"
+        let pre = alignRegionBottom(frameMap[name]!, to: targetBottom, xMax: 165, targetCx: refLeftCx)
+        let locked = lockAnchor(candidate: pre, to: ref, yStart: 340, yEnd: 495, featureMap: map)
+        store(name, alignRegionBottom(locked, to: targetBottom, xMax: 165))
+    }
+}
+
+// Pair 5. PAIR-HOP: Pre-align ground baseline and lock planted hind paws across all 8 pair-hop frames.
 do {
     let baseNames = (0..<4).map { "pair-hop-\($0)" }
-    let map: ([UInt8]) -> [Float] = { pawsAnchorMap($0, yMin: 375) }
-    let ref = map(rgba(frameMap["pair-hop-0"]!))
+    let targetBottom = opaqueStats(rgba(frameMap["pair-hop-3"]!)).box.maxY
+    let map: ([UInt8]) -> [Float] = { hindPawsAnchorMap($0, yMin: 375, leftMaxX: 185, rightMinX: 365) }
+    let refImg = alignRegionBottom(frameMap["pair-hop-0"]!, to: targetBottom, targetCx: 256.0)
+    store("pair-hop-0", refImg)
+    let ref = map(rgba(refImg))
     for i in 1..<4 {
         let name = "pair-hop-\(i)"
-        store(name, lockAnchor(candidate: frameMap[name]!, to: ref, yStart: 375, yEnd: 495, featureMap: map))
+        let pre = alignRegionBottom(frameMap[name]!, to: targetBottom, targetCx: 256.0)
+        let locked = lockAnchor(candidate: pre, to: ref, yStart: 375, yEnd: 495, featureMap: map)
+        store(name, alignRegionBottom(locked, to: targetBottom))
     }
-    for (idx, img) in cutExtraPairSheet("pair-hop-extra-sheet", matchBaseNames: baseNames).enumerated() {
-        store("pair-hop-mid-\(idx)", lockAnchor(candidate: img, to: ref, yStart: 375, yEnd: 495, featureMap: map))
+    for (idx, img) in cutExtraPairCells("pair-hop-extra-sheet", matchBaseNames: baseNames).enumerated() {
+        let pre = alignRegionBottom(img, to: targetBottom, targetCx: 256.0)
+        let locked = lockAnchor(candidate: pre, to: ref, yStart: 375, yEnd: 495, featureMap: map)
+        store("pair-hop-mid-\(idx)", alignRegionBottom(locked, to: targetBottom))
     }
 }
 
-// Pair 5. PAIR-DIG: Lock shared dirt mound and hind paws across pair-dig frames.
+// Pair 6. PAIR-DIG: Pre-align baseline and lock shared brown dirt mound across base + extra frames.
 do {
-    let ref = pairDigAnchorMap(rgba(frameMap["pair-dig-0"]!))
+    let baseNames = (0..<4).map { "pair-dig-\($0)" }
+    let refImg = frameMap["pair-dig-0"]!
+    let targetBottom = opaqueStats(rgba(refImg)).box.maxY
+    let ref = pairDigAnchorMap(rgba(refImg))
     for i in 1..<4 {
         let name = "pair-dig-\(i)"
-        store(name, lockAnchor(candidate: frameMap[name]!, to: ref, yStart: 335, yEnd: 495, featureMap: pairDigAnchorMap))
+        let pre = alignRegionBottom(frameMap[name]!, to: targetBottom)
+        store(name, lockAnchor(candidate: pre, to: ref, yStart: 335, yEnd: 495, featureMap: pairDigAnchorMap))
+    }
+    // Cells (1,0), (0,1), (1,1) provide 3 crisp distinct midpoints bridging the 4 base dig keyframes.
+    let extraCells: [(String, (Int, Int))] = [
+        ("pair-dig-mid-1", (1, 0)),
+        ("pair-dig-mid-2", (0, 1)),
+        ("pair-dig-mid-3", (1, 1)),
+    ]
+    let mids = cutExtraPairCells("pair-dig-extra-sheet", cells: extraCells.map(\.1), matchBaseNames: baseNames)
+    for ((name, _), img) in zip(extraCells, mids) {
+        let pre = alignRegionBottom(img, to: targetBottom)
+        store(name, lockAnchor(candidate: pre, to: ref, yStart: 335, yEnd: 495, featureMap: pairDigAnchorMap))
     }
 }
 
-// Pair 6. PAIR-SPLASH: Lock blue kiddie pool across pair-splash frames.
+// Pair 7. PAIR-SPLASH: Pre-align baseline and lock blue kiddie pool across all 8 pair-splash frames.
 do {
-    let ref = splashAnchorMap(rgba(frameMap["pair-splash-0"]!))
+    let baseNames = (0..<4).map { "pair-splash-\($0)" }
+    let refImg = frameMap["pair-splash-0"]!
+    let targetBottom = opaqueStats(rgba(refImg)).box.maxY
+    let ref = splashAnchorMap(rgba(refImg))
     for i in 1..<4 {
         let name = "pair-splash-\(i)"
-        store(name, lockAnchor(candidate: frameMap[name]!, to: ref, yStart: 265, yEnd: 495, featureMap: splashAnchorMap))
+        let pre = alignRegionBottom(frameMap[name]!, to: targetBottom)
+        store(name, lockAnchor(candidate: pre, to: ref, yStart: 265, yEnd: 495, featureMap: splashAnchorMap))
+    }
+    for (idx, img) in cutExtraPairCells("pair-splash-extra-sheet", matchBaseNames: baseNames).enumerated() {
+        let pre = alignRegionBottom(img, to: targetBottom)
+        store("pair-splash-mid-\(idx)", lockAnchor(candidate: pre, to: ref, yStart: 265, yEnd: 495, featureMap: splashAnchorMap))
     }
 }
 
-// Pair 7. PAIR-ENTER & PAIR-EXIT: Lock the stationary left cream dog's paws while the friend enters/exits.
-for prefix in ["pair-enter", "pair-exit"] {
-    let map: ([UInt8]) -> [Float] = { pawsAnchorMap($0, yMin: 340, xMax: 300) }
-    let ref = map(rgba(frameMap["\(prefix)-0"]!))
+// Pair 8. PAIR-STEAL: Align all 8 bone-steal story frames on a coherent shared ground line.
+do {
+    let baseNames = (0..<4).map { "pair-steal-\($0)" }
+    let targetBottom = opaqueStats(rgba(frameMap["pair-steal-0"]!)).box.maxY
+    for name in baseNames {
+        let st = opaqueStats(rgba(frameMap[name]!))
+        store(name, transformClamped(frameMap[name]!, scale: 1.0,
+                                     dx: 256.0 - st.cx, dyTopDown: Double(targetBottom - st.box.maxY)))
+    }
+    for (idx, img) in cutExtraPairCells("pair-steal-extra-sheet", matchBaseNames: baseNames).enumerated() {
+        let st = opaqueStats(rgba(img))
+        store("pair-steal-mid-\(idx)", transformClamped(img, scale: 1.0,
+                                                        dx: 256.0 - st.cx, dyTopDown: Double(targetBottom - st.box.maxY)))
+    }
+}
+
+// Pair 9. PAIR-ENTER & PAIR-EXIT: Lock the stationary left cream dog (scale + paws) while the friend enters/exits.
+do {
+    let enterRefImg = frameMap["pair-enter-0"]!
+    let enterLeftSt = opaqueStatsInRegion(rgba(enterRefImg), xMax: 280)
+    let enterMap: ([UInt8]) -> [Float] = { pawsAnchorMap($0, yMin: 340, xMax: 280) }
+    let enterRef = enterMap(rgba(enterRefImg))
     for i in 1..<4 {
-        let name = "\(prefix)-\(i)"
-        store(name, lockAnchor(candidate: frameMap[name]!, to: ref, yStart: 340, yEnd: 495, featureMap: map))
+        let name = "pair-enter-\(i)"
+        let pre = alignRegionBottom(frameMap[name]!, to: enterLeftSt.box.maxY, xMax: 280, targetCx: enterLeftSt.cx)
+        store(name, lockAnchor(candidate: pre, to: enterRef, yStart: 340, yEnd: 495, featureMap: enterMap))
+    }
+    // Use the two crisp unclipped entering midpoints (TR mid-bound, BL deceleration) from pair-enter-extra-sheet.
+    let enterExtraCells: [(String, (Int, Int))] = [
+        ("pair-enter-mid-1", (1, 0)),
+        ("pair-enter-mid-2", (0, 1)),
+    ]
+    let enterMids = cutExtraPairCells("pair-enter-extra-sheet", cells: enterExtraCells.map(\.1),
+                                      scaleRegionRef: (enterRefImg, 280))
+    for ((name, _), img) in zip(enterExtraCells, enterMids) {
+        let pre = alignRegionBottom(img, to: enterLeftSt.box.maxY, xMax: 280, targetCx: enterLeftSt.cx)
+        store(name, lockAnchor(candidate: pre, to: enterRef, yStart: 340, yEnd: 495, featureMap: enterMap))
+    }
+
+    let exitRefImg = frameMap["pair-exit-0"]!
+    let exitFrontPaws = opaqueStatsInRegion(rgba(exitRefImg), xMin: 80, xMax: 240, yMin: 350)
+    let exitMap: ([UInt8]) -> [Float] = { pawsAnchorMap($0, yMin: 350, xMax: 240) }
+    let exitRef = exitMap(rgba(exitRefImg))
+    for i in 1..<4 {
+        let name = "pair-exit-\(i)"
+        let raw = i == 3 ? clearLowerLeftBleed(frameMap[name]!, xCut: 52, yStart: 300) : frameMap[name]!
+        let pre = alignRegionBottom(raw, to: exitFrontPaws.box.maxY, xMin: 80, xMax: 240, targetCx: exitFrontPaws.cx)
+        let locked = lockAnchor(candidate: pre, to: exitRef, yStart: 350, yEnd: 495, featureMap: exitMap)
+        store(name, i == 3 ? clearLowerLeftBleed(locked, xCut: 52, yStart: 300) : locked)
+    }
+    let exitMids = cutExtraPairCells("pair-exit-extra-sheet", xOffsets: [0, 0, 20, 0], scaleRegionRef: (exitRefImg, 250))
+    for (idx, img) in exitMids.enumerated() {
+        let raw = idx == 3 ? clearLowerLeftBleed(img, xCut: 52, yStart: 300) : img
+        let pre = alignRegionBottom(raw, to: exitFrontPaws.box.maxY, xMin: 80, xMax: 240, targetCx: exitFrontPaws.cx)
+        let locked = lockAnchor(candidate: pre, to: exitRef, yStart: 350, yEnd: 495, featureMap: exitMap)
+        store("pair-exit-mid-\(idx)", idx == 3 ? clearLowerLeftBleed(locked, xCut: 52, yStart: 300) : locked)
     }
 }
 

@@ -156,15 +156,23 @@ do {
               "pair \(activity) uses crisp hand-drawn keyframe cadence (\(seq.framesPerSecond) fps)")
         check(seq.keyframe(at: 0) == seq.keyframe(at: seq.cycleDuration), "pair \(activity) wraps seamlessly at its cycle duration")
     }
-    check(PairActivity.chase.sequence.frames.count == 8 && PairActivity.hop.sequence.frames.count == 8,
-          "upgraded pair scenes use their 8 progressive keyframes")
-    check(PairActivity.tug.sequence.frames == [.pairTug0, .pairTug1, .pairTug2, .pairTug3]
-          && PairActivity.fetch.sequence.frames == [.pairFetch0, .pairFetch1, .pairFetch2, .pairFetch3],
-          "pair tug and fetch skip their unanchored mid frames")
+    check(PairActivity.tug.sequence.frames.count == 8
+          && PairActivity.hop.sequence.frames.count == 8
+          && PairActivity.dig.sequence.frames.count == 7
+          && PairActivity.splash.sequence.frames.count == 9
+          && PairActivity.steal.sequence.frames.count == 8,
+          "multi-frame pair scenes use their anchored progressive keyframes")
+    check(PairActivity.chase.sequence.frames == [.pairChase0, .pairChase1, .pairChase2, .pairChase3]
+          && PairActivity.fetch.sequence.frames == [.pairFetch0, .pairFetch1, .pairFetch2, .pairFetch3]
+          && PairActivity.wrestle.sequence.frames == [.pairWrestle0, .pairWrestle1, .pairWrestle2, .pairWrestle3],
+          "redrawn dynamic pair scenes play their coherent base loops")
     check(!MascotPairAnimation.enterSequence.loop && !MascotPairAnimation.exitSequence.loop
-          && MascotPairAnimation.enterSequence.frames.count == 4
-          && MascotPairAnimation.exitSequence.frames.count == 4,
-          "pair entry and exit play crisp one-shot sequences")
+          && MascotPairAnimation.enterSequence.frames.count == 6
+          && MascotPairAnimation.enterSequence.frames.first == .pairEnter0
+          && MascotPairAnimation.exitSequence.frames.count == 8
+          && MascotPairAnimation.exitSequence.frames.first == .pairExit0
+          && MascotPairAnimation.exitSequence.frames.last == .pairExit3,
+          "pair entry and exit play smooth one-shot sequences")
 
     let enterDur = MascotPairAnimation.enterSequence.cycleDuration
     let exitDur = MascotPairAnimation.exitSequence.cycleDuration
@@ -177,7 +185,7 @@ do {
     pair.advance(by: enterDur)
     let firstPairSeq = pair.activeSequence(reduceMotion: false)
     let firstPairFrame = pair.frame(reduceMotion: false)
-    check(firstPairFrame != nil && ![.pairEnter0, .pairEnter1, .pairEnter2, .pairEnter3].contains(firstPairFrame!)
+    check(firstPairFrame != nil && !MascotPairAnimation.enterSequence.frames.contains(firstPairFrame!)
           && firstPairSeq != nil && firstPairSeq!.sequence != MascotPairAnimation.enterSequence,
           "entry transitions to shared activity")
     let seq0 = firstPairSeq!.sequence
@@ -233,15 +241,18 @@ do {
         check(cancelledPair.frame(reduceMotion: false) == nil && !cancelledPair.needsTicks,
               "cancelling entry before the friend appears does not invent a visible exit")
     }
-    var appearedPair = MascotPairAnimation()
-    appearedPair.setActive(true, reduceMotion: false)
-    appearedPair.advance(by: enterDur * 0.30)
-    appearedPair.setActive(false, reduceMotion: false)
-    check(appearedPair.frame(reduceMotion: false) == .pairEnter1,
-          "cancelling after the friend appears lets the entry finish")
-    appearedPair.advance(by: enterDur * 0.75)
-    check(appearedPair.frame(reduceMotion: false) == .pairExit0 && appearedPair.isExiting,
-          "exit follows the completed entry")
+    // 0.20 × entry duration is already .pairEnter1 in the 6-frame entry (would have been cancelled by the old 1/4 guard).
+    for afterAppear in [enterDur * 0.20, enterDur * 0.30] {
+        var appearedPair = MascotPairAnimation()
+        appearedPair.setActive(true, reduceMotion: false)
+        appearedPair.advance(by: afterAppear)
+        appearedPair.setActive(false, reduceMotion: false)
+        check(appearedPair.frame(reduceMotion: false) == .pairEnter1,
+              "cancelling after the friend appears lets the entry finish")
+        appearedPair.advance(by: enterDur - afterAppear + 0.05)
+        check(appearedPair.frame(reduceMotion: false) == .pairExit0 && appearedPair.isExiting,
+              "exit follows the completed entry")
+    }
 
     var finishingPair = MascotPairAnimation()
     finishingPair.setActive(true, reduceMotion: false)

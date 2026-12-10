@@ -6,12 +6,10 @@
 
 ---
 
-## Current Repository State (Committed & Pushed on `feat/smoother-mascot-animations`)
-Work is committed on branch **`feat/smoother-mascot-animations`** (`origin/feat/smoother-mascot-animations`, 2 commits ahead of `main` @ `abe338a`):
-- `51c8e36` — denser hand-drawn solo/pair animation loops, anchor locking, continuous 60 Hz solo/pair playback, lazy LRU cache, and initial `HANDOFF.md`.
-- `af172c3` — stabilized `pair-tug` / `pair-fetch` back to their 4 original base frames, throttled idle `sleeping` redraws from 60 Hz to 20 Hz, and tightened `MascotSequence` validation & static sequence caching.
+## Current Repository State (Branch `feat/smoother-mascot-animations`)
+Branch **`feat/smoother-mascot-animations`** includes the animation & celebration commits above `main` (`abe338a`) plus the pair-animation overhaul (5 new extra sheets, 4 redrawn base sheets, 17 new bundled PNGs, and updated pipeline/sequences/self-checks).
 
-Dog assets pass (`154 dog assets match`) and `OverlaySelfCheck` assertions match the current sequences (`sh scripts/check-overlay.sh`).
+Dog assets pass (`163 dog assets match`) and `OverlaySelfCheck` assertions match the current sequences (`sh scripts/check-overlay.sh`, 6/6 checks passing, 1571/1571 core checks).
 
 ### Completed
 - **Solo animations (all upgraded to crisp multi-frame closed loops)**:
@@ -25,11 +23,21 @@ Dog assets pass (`154 dog assets match`) and `OverlaySelfCheck` assertions match
   - `flip` (8 frames, `flip-extra-sheet.png`, parabolic somersault arc, 11.1 fps)
   - `pet` / `greeting` (3 sitting frames / 4-beat wag reusing `pet-2` from `petting-sheet.png`, 10.0 fps)
   - `sleeping` & `celebrating` (continuous procedural sinusoidal breath/`zZZ` & parabolic hop; `PanelController` throttles pure idle `sleeping` to **20 Hz** via `MascotAnimation.idleFrameInterval` when no reaction, pair ticks, or flip are active, keeping 60 Hz for all other animations)
-- **Pair animations (engine migrated to continuous 60 Hz + first 2 extra sheets active, 2 staged for re-anchoring)**:
+- **Pair animations (all 10 scenes audited, upgraded, and ground/anchor-locked on 60 Hz playback)**:
   - Migrated `PairActivity`, `pair-enter`, `pair-exit`, and `MascotPairAnimation` from legacy 8 Hz ticks to continuous `MascotSequence` + `advance(by:visible:)`, unified onto `PanelController`'s single animation timer (preserving offscreen deferral, early-entry cancel, cycle-boundary exit, STOP interruption, `PairActivityBag`, Reduce Motion).
-  - **Actively playing 8 keyframes + anchor locking**: `pair-chase` (`pair-chase-extra-sheet.png` with smooth front-3/4 Papillon turns) and `pair-hop` (`pair-hop-extra-sheet.png`).
-  - **Staged / mitigated on 4 base frames (`af172c3`)**: `pair-tug` (`pair-tug-extra-sheet.png`) and `pair-fetch` (`pair-fetch-extra-sheet.png`) keep their mid assets in the repo, but playback (`PairActivity.tug` / `PairActivity.fetch`) and base PNGs (`pair-tug-1..3.png`, `pair-fetch-1..3.png`) were reverted to their original 4 stable cuts (`cycleDuration: 1.0`, `activityDuration: 4.0`) to eliminate live shaking until the mid frames are re-anchored (tracked by `shortcut:` comments in `MascotMood.swift` and `prepare-dog-assets.swift`).
-  - Added deterministic anchor locking in `scripts/prepare-dog-assets.swift` for `pair-dig` (dirt mound), `pair-splash` (blue kiddie pool), `pair-enter` & `pair-exit` (stationary left cream dog paws), plus analytical non-clipping `transformClamped`.
+  - **Root-cause anchor fix in `scripts/prepare-dog-assets.swift`**: `cutExtraPairCells` previously centered extra frames vertically around `y = 256` while `lockAnchor` only searched `±36 px`, causing `pair-tug-mid-*`, `pair-fetch-mid-*`, and `pair-hop-mid-*` to sit 33–82 px off the ground line. Added `alignRegionBottom`, `hindPawsAnchorMap`, left-dog scale matching (`scaleRegionRef` for `pair-enter` / `pair-exit`), and unclamped hind-paw baselines (`pair-fetch`, `pair-wrestle`) so grounded/prop-anchored scenes stay steady while `pair-chase` follows a deliberate gallop arc.
+  - **Multi-frame pair loops now active**:
+    - `pair-tug` (8 frames, `pair-tug-extra-sheet.png` re-anchored via hind paws & shared ground baseline, `shortcut:` removed, 7.7 fps)
+    - `pair-hop` (8 frames, `pair-hop-extra-sheet.png` re-anchored via hind paws & shared ground baseline, 6.25 fps)
+    - `pair-dig` (7 crisp frames, redrawn lively `pair-dig-sheet.png` with no grid lines + `pair-dig-extra-sheet.png`, dirt-mound locked, 7.7 fps)
+    - `pair-splash` (9-beat / 8 unique frames, `pair-splash-extra-sheet.png`, pool-locked, smooth front-3/4 Papillon turns in both directions via `pair-splash-mid-1`, 8.3 fps)
+    - `pair-steal` (8 frames, `pair-steal-extra-sheet.png` adding full loop-closing bone return to `pair-steal-0`, 7.1 fps)
+    - `pair-enter` (6 unclipped frames, `pair-enter-extra-sheet.png` cells TR/BL, left cream dog scale- and paw-locked; `MascotPairAnimation.setActive` early-cancel guard updated to `frameIndex(at: elapsed + 1e-6) == 0` so `.pairEnter0` stays cream-dog-only)
+    - `pair-exit` (8 frames, `pair-exit-extra-sheet.png` with front-3/4 turn, lively rightward trot, receding bound, and clean disappearance; left cream dog scale- and paw-locked)
+  - **Redrawn dynamic base sheets (replacing static/broken legacy sheets)**:
+    - `pair-wrestle` (`pair-wrestle-sheet.png` redrawn fixing side-swapping, flip, and third-rump AI glitch; coherent play-bow / mid-air dodge / belly-roll / hop-back loop, scale-normalized & left-hind-paw anchored, 4 beats @ 5.3 fps)
+    - `pair-chase` (`pair-chase-sheet.png` redrawn from static frozen pose into full-stride bounding rotary gallop for both dogs, 4 beats @ 7.1 fps; obsolete static `pair-chase-extra-sheet.png` removed)
+    - `pair-fetch` (`pair-fetch-sheet.png` redrawn from static 15 px floor nudge into dynamic high-arc blue-ball toss, Papillon mid-air leap, return swat, and catch, left-hind-paw anchored, 4 beats @ 5.3 fps; obsolete `pair-fetch-extra-sheet.png` & `shortcut:` removed)
 - **Opt-in full-screen confetti on agent completion**:
   - Implemented `ConfettiTrigger` & `ConfettiBurstSpec` (`Sources/OverlayCore/Confetti.swift`), `PanelState.confettiOnComplete` (`false` by default), and dedicated click-through CoreAnimation `ConfettiOverlay` (`Sources/OverlayApp/ConfettiOverlay.swift`, dual bottom-corner cannons with damped air-drag arcs + 3D paper tumble, zero per-frame CPU timer).
   - Status bar menu toggle `"Confetti"` fires a single preview burst on enable; targets the focused display (`NSScreen.main` fallback chain), fires even when another agent is `.blocked`, suppresses when panel is manually hidden (`state.visible == false`) or Reduce Motion is enabled, and coalesces burst storms via a 1.2 s cooldown.
@@ -42,55 +50,21 @@ Dog assets pass (`154 dog assets match`) and `OverlaySelfCheck` assertions match
 
 ---
 
-## Remaining Work (Paused on Image-Gen Quota — resets ~2026-12-09 14:45 CET)
+## Remaining Work (Optional In-Betweens — Paused on Image-Gen Quota)
 
-### 1. Audit Two-Dog (`pair-*`) Graphics & Replace Overly Static Scenes (User Feedback)
-- **Observation**: The current two-dog animations feel too static — very little visible action or lively movement happens across the frames.
-- **Action (before spending quota on extra mid-frames)**:
-  - Review all existing `pair-*` scenes (`pair-chase`, `pair-tug`, `pair-fetch`, `pair-wrestle`, `pair-hop`, `pair-dig`, `pair-splash`, `pair-steal`) as a set and identify which scenes feel too stiff/static.
-  - Replace static scenes with noticeably **livelier, more dynamic action** (bigger silhouette changes, clearer playful interaction/motion arcs, expressive ears/tails/leaps/props) rather than only adding in-betweens to near-static poses.
-  - Keep stationary anchors/baselines coherent where appropriate so livelier motion reads as energetic play rather than jitter.
+All 10 `pair-*` scenes are now lively, coherent, glitch-free, and anchor-locked with zero `shortcut:` comments remaining. Only optional extra in-between sheets for the 3 newly redrawn dynamic base scenes (plus optional solo polish) remain once image-generation quota resets:
 
-### 2. Re-anchor & Re-enable 8-Frame `pair-tug` and `pair-fetch` (Mitigated on 4 Stable Frames)
-- **Status (`af172c3`)**: Live jitter/shaking reported by the user has been **mitigated** by reverting `PairActivity.tug` and `PairActivity.fetch` (and base PNGs `pair-tug-1..3`, `pair-fetch-1..3`) back to their original 4 stable frames (`cycleDuration: 1.0`, `activityDuration: 4.0`). Both extra sheets and `pair-{tug,fetch}-mid-0..3.png` remain in the repo with `shortcut:` comments in `Sources/OverlayCore/MascotMood.swift` and `scripts/prepare-dog-assets.swift`.
-- **Root cause & fix**:
-  - The `pair-tug` and `pair-fetch` mid frames currently sit **up to 80 px off the shared ground line** because `scripts/prepare-dog-assets.swift` uses full-width `pawsAnchorMap` (`yMin: 365` / `375`) across both dogs, which includes moving front paws, the moving blue ball, height shifts between crouched play-bow and upright stances, and scale differences between the base sheet and `*-extra-sheet.png`.
-  - Fix by inspecting per-frame offsets/scales across all 8 frames of `pair-tug` and `pair-fetch`, locking strictly to the **stationary hind paws** (or explicit per-dog hind-paw x-bands + exact shared ground `maxY` baseline and matched dog heights rather than total opaque area), and visually verifying zero frame-to-frame shake on dark/light backgrounds.
-  - Once re-anchored, wire the 8-frame sequences back into `PairActivity.tug` and `PairActivity.fetch`, remove the `shortcut:` comments, and update `Sources/OverlaySelfCheck/main.swift` to expect 8 frames for both scenes.
+### 1. Optional Extra Sheets for the 3 Redrawn Dynamic Pair Scenes (4 → 8 frames)
+- **`pair-wrestle`** (`Art/dog/pair-wrestle-extra-sheet.png`): add 4 in-between poses bridging the newly redrawn coherent `pair-wrestle-sheet.png` (~7–8 fps).
+- **`pair-fetch`** (`Art/dog/pair-fetch-extra-sheet.png`): add 4 in-between poses bridging the newly redrawn high-arc ball-toss & leap `pair-fetch-sheet.png` (~7–8 fps), anchored to the left cream dog's hind paws (`xMax: 165`).
+- **`pair-chase`** (`Art/dog/pair-chase-extra-sheet.png`): add 4 in-between poses bridging the newly redrawn left-galloping `pair-chase-sheet.png` (~9–10 fps).
+- **`pair-enter`** (optional): regenerate `pair-enter-mid-0` (cell TL of `pair-enter-extra-sheet.png`) as an unclipped receding/bounding entry pose if an extra beat between `pair-enter-0` and `pair-enter-1` is desired (currently skipped so no clipped dog appears).
 
-### 3. Fix & Upgrade `pair-wrestle` (Highest Art Priority)
-- **Problem in existing `Art/dog/pair-wrestle-sheet.png`**:
-  - Cell 0 (TL) is clean (cream dog on left play-bowing facing right, Papillon on right rearing up playfully).
-  - Cell 1 (TR) **teleports/swaps the two dogs' sides** (Papillon left, cream dog right).
-  - Cell 2 (BL) flips the cream dog's facing left.
-  - Cell 3 (BR) has a **visible AI glitch (extra third rump/tail behind the cream dog's head)**.
-- **Action**:
-  - Redraw `Art/dog/pair-wrestle-sheet.png` keeping cell 0's coherent layout (cream dog always on left facing right, Papillon always on right/front) across all 4 base keyframes.
-  - Generate `Art/dog/pair-wrestle-extra-sheet.png` (4 in-between poses) for an 8-frame coherent play-wrestle loop (~7–8 fps) with paw/baseline alignment in `scripts/prepare-dog-assets.swift`.
-
-### 4. Generate Extra Sheets for the Remaining 5 Pair Scenes (4 → 8 frames each)
-1. **`pair-steal`** (`Art/dog/pair-steal-extra-sheet.png` — highest loop-closure priority):
-   - Currently snaps from bounding with the red bone on the far right (`pair-steal-3`) back to calm standing with bone in the middle (`pair-steal-0`).
-   - Add 4 midpoints / loop-closing frames (lunge for bone, playful chase start, lowering bone, trotting/nudging bone back between the dogs into `pair-steal-0`). Wire into `PairActivity.steal.sequence` (~7–8 fps).
-2. **`pair-splash`** (`Art/dog/pair-splash-extra-sheet.png`):
-   - In `pair-splash-sheet.png`, the Papillon flips from facing left (cells 0–1) to facing right (cells 2–3).
-   - Generate 4 midpoints bridging the splash arcs AND smooth front-3/4 Papillon turns (`1→2` and `3→0`), just like `pair-chase-extra-sheet.png`. Lock to the blue pool via `splashAnchorMap`. Wire into `PairActivity.splash.sequence` (~8 fps).
-3. **`pair-dig`** (`Art/dog/pair-dig-extra-sheet.png`):
-   - Existing 4 frames are very consistent (note: `pair-dig-sheet.png` has thin black border dividers on the cell edges that `key()`'s 4 px outer edge crop removes; `key()` does **not** strip interior black lines, so generate extra sheets on pure flat `#00FF00` with no grid lines).
-   - Generate 4 midpoints (`0→1`, `1→2`, `2→3` head dipping into dirt shower, `3→0` smooth head-lift recovery as dirt settles). Lock dirt mound via `pairDigAnchorMap`. Wire into `PairActivity.dig.sequence` (~8 fps).
-4. **`pair-enter`** (`Art/dog/pair-enter-extra-sheet.png`):
-   - Currently the Papillon pops in fully on frame 1.
-   - Generate 4 midpoints (especially `0→1` where the Papillon peeks/trots halfway in from the right edge, `1→2` mid-stride, `2→3` slowing to stand).
-   - **Invariant**: `pair-enter-0` MUST stay cream-dog-only (early cancellation before the friend appears relies on the first frame / first quarter having no friend; adjust the `< cycleDuration / 4.0` threshold in `MascotPairAnimation.setActive` if `enterSequence` grows to 7–8 frames so cancellation still matches the solo-only opening beat). Keep cream dog paw-locked on left (`xMax: 300`).
-5. **`pair-exit`** (`Art/dog/pair-exit-extra-sheet.png`):
-   - Generate 4 midpoints (`0→1` Papillon turning right, `1→2` trotting right, `2→3` Papillon trotting partially past right edge before disappearing cleanly into `pair-exit-3`). Keep cream dog paw-locked on left (`xMax: 300`).
-
-### 5. Optional Polish, Feature Ideas & Cleanup
+### 2. Optional Polish & Merge Cleanup
 - **`blocked`** (`Art/dog/blocked-extra-sheet.png`, optional): add a half-blink and clean tail wag without the baked-in motion-blur streaks on `blocked-3`.
 - **`stairs-climb` / `stairs-descend`** (optional): add 4 midpoints each if the 4-frame auto-hide staircase transition looks too steppy.
-- **Tempo tuning**: fine-tune `cycleDuration` / `weights` on any 8-frame scene after live visual review (purely in `Sources/OverlayCore/MascotMood.swift`).
-- **Pi code-review findings**: all 9 findings from `rev1-pi` (`PairEntryGate` late deadline, solo pause on hide/hover, memoized failed frame loads, empty-cell & zero-overlap anchor guards, thumbnail contact sheet, non-empty sequence & large-delta safety, dead selector cleanup, handoff accuracy) have been fixed.
-- **Merge & cleanup**: merge `feat/smoother-mascot-animations` into `main` once the remaining scenes are complete (and delete or archive `HANDOFF.md`).
+- **Tempo tuning**: fine-tune `cycleDuration` / `weights` on any scene after live visual review (purely in `Sources/OverlayCore/MascotMood.swift`).
+- **Merge & cleanup**: merge `feat/smoother-mascot-animations` into `main` once ready (and delete or archive `HANDOFF.md`).
 
 ---
 
