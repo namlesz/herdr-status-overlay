@@ -4,6 +4,34 @@ import OverlayCore
 import QuartzCore
 
 
+private final class OverlayPanel: NSPanel {
+    var onCommandClick: (() -> Void)?
+    private var cmdClickStart: NSPoint?
+
+    override func sendEvent(_ event: NSEvent) {
+        switch event.type {
+        case .leftMouseDown where event.modifierFlags.contains(.command):
+            if contentView?.bounds.contains(event.locationInWindow) == true {
+                cmdClickStart = event.locationInWindow
+                return
+            }
+        case .leftMouseDragged where cmdClickStart != nil:
+            return
+        case .leftMouseUp where cmdClickStart != nil:
+            cmdClickStart = nil
+            if contentView?.bounds.contains(event.locationInWindow) == true {
+                onCommandClick?()
+            }
+            return
+        case .rightMouseDown, .otherMouseDown:
+            cmdClickStart = nil
+        default:
+            break
+        }
+        super.sendEvent(event)
+    }
+}
+
 private final class FlippedView: NSView {
     override var isFlipped: Bool { true }
 }
@@ -159,7 +187,7 @@ private final class DogView: NSView {
 
     private var sleepPhases: [Double] = []
     var onPet: (() -> Void)?
-    var onPrimaryClick: ((Int, NSEvent.ModifierFlags) -> Void)?
+    var onQuickJump: (() -> Void)?
     var onDragBegin: (() -> Void)?
     var onContextMenu: (() -> NSMenu?)?
     var listCue: String? { didSet { if listCue != oldValue { needsDisplay = true } } }
@@ -325,7 +353,7 @@ private final class DogView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with event: NSEvent) { press = event }
     override func mouseDragged(with event: NSEvent) {
-        guard let start = press else { return }
+        guard let start = press, !start.modifierFlags.contains(.command) else { return }
         let dx = event.locationInWindow.x - start.locationInWindow.x
         let dy = event.locationInWindow.y - start.locationInWindow.y
         guard dx * dx + dy * dy >= 16 else { return }
@@ -334,21 +362,17 @@ private final class DogView: NSView {
         window?.performDrag(with: start)
     }
     override func mouseUp(with event: NSEvent) {
-        guard press != nil else { return }
+        guard let start = press else { return }
         press = nil
         guard bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
-        if let onPrimaryClick {
-            onPrimaryClick(event.clickCount, event.modifierFlags)
+        if start.modifierFlags.contains(.command) || event.modifierFlags.contains(.command) {
+            onQuickJump?()
         } else {
             onPet?()
         }
     }
     override func menu(for event: NSEvent) -> NSMenu? { onContextMenu?() }
     override func accessibilityPerformPress() -> Bool {
-        if let onPrimaryClick {
-            onPrimaryClick(1, [])
-            return true
-        }
         guard let onPet else { return false }
         onPet()
         return true
@@ -500,61 +524,6 @@ private func trackPointingHand(_ view: NSView) {
 private final class CompactBadgeView: NSStackView {
     var onContextMenu: (() -> NSMenu?)?
     override func menu(for event: NSEvent) -> NSMenu? { onContextMenu?() }
-}
-
-/// Clickable status counter pill inside compact summaries for one-click jump to matching agents.
-private final class ClickableStatusPill: NSStackView {
-    private(set) var hovered = false
-    var onClick: (() -> Void)?
-    var onContextMenu: (() -> NSMenu?)?
-
-    override var mouseDownCanMoveWindow: Bool { false }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        frame.contains(point) ? self : nil
-    }
-    override func mouseDown(with event: NSEvent) {}
-    override func mouseUp(with event: NSEvent) {
-        if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick?() }
-    }
-    override func menu(for event: NSEvent) -> NSMenu? { onContextMenu?() }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        trackPointingHand(self)
-    }
-    override func mouseEntered(with event: NSEvent) {
-        hovered = true
-        NSCursor.pointingHand.set()
-        showHighlight(true)
-    }
-    override func mouseExited(with event: NSEvent) {
-        hovered = false
-        NSCursor.arrow.set()
-        showHighlight(false)
-    }
-    override func layout() {
-        super.layout()
-        if hovered { showHighlight(true) }
-    }
-
-    private let highlight: CALayer = {
-        let layer = CALayer()
-        layer.cornerRadius = 8
-        layer.backgroundColor = NSColor.white.withAlphaComponent(0.14).cgColor
-        layer.opacity = 0
-        return layer
-    }()
-
-    private func showHighlight(_ visible: Bool) {
-        wantsLayer = true
-        if highlight.superlayer == nil { layer?.insertSublayer(highlight, at: 0) }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        highlight.frame = bounds.insetBy(dx: -5, dy: -3)
-        CATransaction.commit()
-        highlight.opacity = visible ? 1 : 0
-    }
 }
 
 /// Agent row that reacts to a click without dragging the panel or needing it to be key first.
@@ -755,7 +724,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     private var mascotSide: CGFloat = DogView.side
     private var mascotFooter: CGFloat { mascotSide + 4 }
 
-    private let panel: NSPanel
+    private let panel: OverlayPanel
     private let scroll = NSScrollView()
     private let scrollOverflow = ScrollOverflowView()
     private let stack = NSStackView()
@@ -805,8 +774,10 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     private var adjustingFrame = false
     private var contentWidth: CGFloat = PanelController.width
-    /// Called on the main thread when the user clicks an agent row or quick-jump target.
+    /// Called on the main thread when the user clicks an agent row.
     var onSelect: ((RowView) -> Void)?
+    /// Called on the main thread on universal Command-click with the highest-priority row (or nil to just activate Herdr).
+    var onQuickJump: ((RowView?) -> Void)?
     /// Builds a right-click context menu for the mascot, compact badge, and panel.
     var contextMenuProvider: (() -> NSMenu)?
     /// Notifies the host app when panel preferences change (e.g. auto-direction quadrant switch).
@@ -815,8 +786,8 @@ final class PanelController: NSObject, NSWindowDelegate {
     init(stateFile: URL) {
         self.stateFile = stateFile
         state = (try? JSONDecoder().decode(PanelState.self, from: Data(contentsOf: stateFile))) ?? PanelState()
-        panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: Self.width, height: 120),
-                        styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel = OverlayPanel(contentRect: NSRect(x: 0, y: 0, width: Self.width, height: 120),
+                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         super.init()
         configurePanel()
         // Restore placement only after applying the saved mode's actual dimensions.
@@ -1004,15 +975,6 @@ final class PanelController: NSObject, NSWindowDelegate {
         !compact && scroll.bounds.contains(scroll.convert(pointInWindow, from: nil))
     }
 
-    /// Excludes the compact auto-hide badge from triggering expansion so its status pills stay clickable.
-    func shouldExpandForHover(at pointInWindow: NSPoint) -> Bool {
-        guard compact else { return true }
-        if let badge = compactBadge, badge.bounds.contains(badge.convert(pointInWindow, from: nil)) {
-            return false
-        }
-        return true
-    }
-
     private var pointerOverExpandedList: Bool {
         pointerInsidePanel && expandedListContains(panel.convertPoint(fromScreen: NSEvent.mouseLocation))
     }
@@ -1024,14 +986,8 @@ final class PanelController: NSObject, NSWindowDelegate {
     private func updateHover() {
         defer { updateListHover() }
         guard state.autoHide, panel.isVisible else { return }
-        let mouse = NSEvent.mouseLocation
-        let inPanel = panel.frame.contains(mouse)
-        let inside: Bool
-        if hover.expanded {
-            inside = inPanel || NSEvent.pressedMouseButtons != 0
-        } else {
-            inside = inPanel && shouldExpandForHover(at: panel.convertPoint(fromScreen: mouse))
-        }
+        let inside = panel.frame.contains(NSEvent.mouseLocation)
+            || (hover.expanded && NSEvent.pressedMouseButtons != 0)
         if inside {
             hoverTimer?.invalidate()
             hoverTimer = nil
@@ -1251,13 +1207,12 @@ final class PanelController: NSObject, NSWindowDelegate {
         dog.setAccessibilityElement(true)
         dog.setAccessibilityRole(.button)
         dog.setAccessibilityLabel("Pet status dog")
-        dog.toolTip = "Click to pet; right-click for options; drag to move."
+        dog.toolTip = "Click to pet; ⌘-click to open Herdr; right-click for options; drag to move."
         dog.onPet = { [weak self] in self?.petDog() }
-        dog.onPrimaryClick = { [weak self] clickCount, modifiers in
-            self?.handleDogClick(clickCount: clickCount, modifiers: modifiers)
-        }
+        dog.onQuickJump = { [weak self] in self?.triggerQuickJump() }
         dog.onDragBegin = { [weak self] in self?.handleDogDragBegin() }
         dog.onContextMenu = { [weak self] in self?.contextMenuProvider?() }
+        panel.onCommandClick = { [weak self] in self?.triggerQuickJump() }
         panel.acceptsMouseMovedEvents = true
         dog.translatesAutoresizingMaskIntoConstraints = false
         dogWidthConstraint = dog.widthAnchor.constraint(equalToConstant: mascotSide)
@@ -1278,11 +1233,7 @@ final class PanelController: NSObject, NSWindowDelegate {
 
         let background = HoverTrackingView()
         background.onHoverChange = { [weak self] in self?.updateHover() }
-        background.onHoverMove = { [weak self] in
-            guard let self else { return }
-            if self.state.autoHide && self.compact { self.updateHover() }
-            self.updateListHover()
-        }
+        background.onHoverMove = { [weak self] in self?.updateListHover() }
         background.onContextMenu = { [weak self] in self?.contextMenuProvider?() }
         panel.contentView = background
 
@@ -1413,23 +1364,18 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     func herdrDidReturn() { react(mood == .blocked ? .blockedHint : .greeting) }
 
-    private func handleDogClick(clickCount: Int, modifiers: NSEvent.ModifierFlags) {
+    private func triggerQuickJump() {
+        let row = SectionView.priorityRow(in: rendered ?? [])
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        if mood == .blocked {
-            if let row = SectionView.priorityRow(in: rendered ?? [], matching: .blocked) {
-                dog.emitPulseCue(color: .systemYellow, reduceMotion: reduceMotion)
-                onSelect?(row)
-            }
-            return
+        let cueColor: NSColor
+        switch row?.status {
+        case .blocked: cueColor = .systemYellow
+        case .done: cueColor = .systemGreen
+        case .working: cueColor = .systemBlue
+        default: cueColor = .white
         }
-        if mood == .waitingForRead, clickCount >= 2 || modifiers.contains(.command) {
-            if let row = SectionView.priorityRow(in: rendered ?? [], matching: .done) {
-                dog.emitPulseCue(color: .systemBlue, reduceMotion: reduceMotion)
-                onSelect?(row)
-                return
-            }
-        }
-        petDog()
+        dog.emitPulseCue(color: cueColor, reduceMotion: reduceMotion)
+        onQuickJump?(row)
     }
 
     private func petDog() {
@@ -1501,11 +1447,6 @@ final class PanelController: NSObject, NSWindowDelegate {
         updateDogMood()
     }
 
-    private func jumpToStatus(_ status: DisplayStatus) {
-        guard let row = SectionView.priorityRow(in: rendered ?? [], matching: status) else { return }
-        onSelect?(row)
-    }
-
     private func react(_ kind: MascotReaction) {
         guard panel.isVisible, dog.stairs == nil, let mood else { return }
         if kind == .blockedHint {
@@ -1565,7 +1506,6 @@ final class PanelController: NSObject, NSWindowDelegate {
             lastTickAt = uptime
             if mood == .working { workActivity = MascotActivity.allCases.randomElement()! }
             dog.setAccessibilityValue(mood == .waitingForRead ? "Unread result" : String(describing: mood))
-            updateDogTooltip(for: mood)
         }
         if mood == .blocked || mood == .unavailable {
             pairAnimation.interrupt()
@@ -1693,20 +1633,6 @@ final class PanelController: NSObject, NSWindowDelegate {
                  sleepPhases: mood == .sleeping ? MascotAnimation.sleepPhases(elapsed: moodElapsed, reduceMotion: reduceMotion) : [])
     }
 
-    private func updateDogTooltip(for mood: MascotMood) {
-        switch mood {
-        case .blocked:
-            dog.toolTip = "Click to open blocked agent; right-click for options; drag to move."
-            dog.setAccessibilityLabel("Open blocked agent")
-        case .waitingForRead:
-            dog.toolTip = "Click to pet; double-click to open unread result; right-click for options; drag to move."
-            dog.setAccessibilityLabel("Pet status dog or double-click to open unread result")
-        default:
-            dog.toolTip = "Click to pet; right-click for options; drag to move."
-            dog.setAccessibilityLabel("Pet status dog")
-        }
-    }
-
     private func toggleButton() -> NSButton {
         let title = state.minimized ? "Expand overlay" : "Minimize overlay"
         let button = PointerButton(image: NSImage(systemSymbolName: state.minimized ? "chevron.right" : "chevron.down",
@@ -1740,8 +1666,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         }
         let card = makeCard(fillWidth: false, speechTail: true)
         let counters = countView(counts, order: [.working, .blocked, .done],
-                                 emptyText: "No active agents",
-                                 onStatusClick: { [weak self] status in self?.jumpToStatus(status) })
+                                 emptyText: "No active agents")
         // Measure before attaching to the old panel width; stack fitting sizes can retain that width.
         let counterWidth = counters.fittingSize.width
         let button = toggleButton()
@@ -1766,8 +1691,7 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     private func addCompactBadge(_ counts: [DisplayStatus: Int]?, unavailable: [String]) {
         guard let root = panel.contentView else { return }
-        let counters = countView(counts, order: [.working, .blocked, .done], badgeStyle: true,
-                                 onStatusClick: { [weak self] status in self?.jumpToStatus(status) })
+        let counters = countView(counts, order: [.working, .blocked, .done], badgeStyle: true)
         let badge = CompactBadgeView(views: [counters])
         badge.onContextMenu = { [weak self] in self?.contextMenuProvider?() }
         let horizontalInset: CGFloat = 11.25
@@ -1914,8 +1838,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     /// Counters as colored icons with numbers; words only in the tooltip.
     private func countView(_ counts: [DisplayStatus: Int]?,
                            order: [DisplayStatus] = [.working, .blocked, .done, .idle, .unknown],
-                           emptyText: String = "no agents", badgeStyle: Bool = false,
-                           onStatusClick: ((DisplayStatus) -> Void)? = nil) -> NSView {
+                           emptyText: String = "no agents", badgeStyle: Bool = false) -> NSView {
         guard let counts else { return label("—", size: badgeStyle ? 15 : 13, secondary: true) }
         var views: [NSView] = []
         var summary: [String] = []
@@ -1929,16 +1852,7 @@ final class PanelController: NSObject, NSWindowDelegate {
             let icon: NSView = badgeStyle && status == .working
                 ? workingBadgeSpinner(color: color)
                 : statusIcon(status, size: badgeStyle ? 11.25 : 12, color: color)
-            let pair: NSStackView
-            if let onStatusClick {
-                let pill = ClickableStatusPill(views: [icon, number])
-                pill.onClick = { onStatusClick(status) }
-                pill.onContextMenu = { [weak self] in self?.contextMenuProvider?() }
-                pill.toolTip = "\(count) \(statusName(status)) — click to open."
-                pair = pill
-            } else {
-                pair = NSStackView(views: [icon, number])
-            }
+            let pair = NSStackView(views: [icon, number])
             pair.alignment = .centerY
             pair.spacing = badgeStyle ? 5 : 3
             views.append(pair)

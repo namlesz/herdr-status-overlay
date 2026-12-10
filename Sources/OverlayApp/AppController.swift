@@ -132,6 +132,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         panel.onSelect = { [weak self] row in self?.open(row) }
+        panel.onQuickJump = { [weak self] row in self?.quickJump(to: row) }
         panel.contextMenuProvider = { [weak self] in self?.buildControlMenu() ?? NSMenu() }
         panel.onStateChange = { [weak self] in self?.updateStatusItemAppearance() }
         let initial = model.snapshot()
@@ -177,6 +178,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         panel.dismissTransientOverlays()
         panel.saveState()
         exit(0)
+    }
+
+    /// Universal Command-click target: focus the highest-priority row, or just activate Herdr when idle.
+    private func quickJump(to row: RowView?) {
+        if let row {
+            open(row)
+        } else {
+            Self.activateTerminal()
+        }
     }
 
     /// Activates the Herdr GUI and selects the stable terminal address through its focus command.

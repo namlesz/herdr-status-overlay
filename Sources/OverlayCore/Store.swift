@@ -40,10 +40,13 @@ public struct RowView: Equatable {
     public let statusDuration: String?
     /// True when a blocked row has been waiting long enough to warrant extra visual urgency.
     public let urgentDuration: Bool
+    /// Monotonic timestamp when this row entered its current fresh display status.
+    public let statusChangedAt: UInt64?
 
     public init(sourceID: String, key: AgentKey, status: DisplayStatus, label: String,
                 place: String?, activity: String?, completionEventAt: UInt64?,
-                statusDuration: String? = nil, urgentDuration: Bool = false) {
+                statusDuration: String? = nil, urgentDuration: Bool = false,
+                statusChangedAt: UInt64? = nil) {
         self.sourceID = sourceID
         self.key = key
         self.status = status
@@ -53,6 +56,7 @@ public struct RowView: Equatable {
         self.completionEventAt = completionEventAt
         self.statusDuration = statusDuration
         self.urgentDuration = urgentDuration
+        self.statusChangedAt = statusChangedAt
     }
 }
 
@@ -91,14 +95,31 @@ public struct SectionView: Equatable {
         return counts
     }
 
-    /// Selects the highest-priority fresh row for quick-jump actions, optionally filtered by status.
+    /// Selects the highest-priority fresh row needing attention (newest blocked, then newest done, then newest working).
     public static func priorityRow(in sections: [SectionView], matching status: DisplayStatus? = nil) -> RowView? {
         let rows = sections.filter { !$0.stale }.flatMap(\.rows)
-        if let status {
-            return rows.first { $0.status == status }
-        }
-        for candidate in [DisplayStatus.blocked, .done, .working] {
-            if let match = rows.first(where: { $0.status == candidate }) { return match }
+        let tiers = status.map { [$0] } ?? [DisplayStatus.blocked, .done, .working]
+        for candidate in tiers {
+            var best: RowView?
+            var bestTimestamp: UInt64 = 0
+            var hasTimestamp = false
+            for row in rows where row.status == candidate {
+                let timestamp = candidate == .done
+                    ? (row.completionEventAt ?? row.statusChangedAt)
+                    : row.statusChangedAt
+                if best == nil {
+                    best = row
+                    if let timestamp {
+                        bestTimestamp = timestamp
+                        hasTimestamp = true
+                    }
+                } else if let timestamp, !hasTimestamp || timestamp > bestTimestamp {
+                    best = row
+                    bestTimestamp = timestamp
+                    hasTimestamp = true
+                }
+            }
+            if let best { return best }
         }
         return nil
     }
@@ -208,13 +229,15 @@ public struct Store {
             for agent in source.agents {
                 let status = source.tracker.display(agent)
                 counts[status, default: 0] += 1
-                let age = stale ? nil : source.statusSince[agent.key].map { elapsed(since: $0.since, now: now) }
+                let since = stale ? nil : source.statusSince[agent.key]?.since
+                let age = since.map { elapsed(since: $0, now: now) }
                 rows.append(RowView(sourceID: source.config.id, key: agent.key, status: status,
                                     label: agent.label,
                                     place: agent.place, activity: agent.activity,
                                     completionEventAt: agent.hasActiveRecords ? nil : source.tracker.completionEventAt(agent.key),
                                     statusDuration: age.flatMap { RowDuration.label(elapsed: $0, status: status) },
-                                    urgentDuration: age.map { RowDuration.isUrgent(elapsed: $0, status: status) } ?? false))
+                                    urgentDuration: age.map { RowDuration.isUrgent(elapsed: $0, status: status) } ?? false,
+                                    statusChangedAt: since))
             }
             rows.sort {
                 let order: [DisplayStatus] = [.blocked, .working, .done, .unknown, .idle]

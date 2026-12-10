@@ -1208,6 +1208,37 @@ do {
     check(vAfterWake[0].rows.first?.statusDuration == nil && vAfterWake[0].rows.first?.urgentDuration == false,
           "wake invalidation rebaselines status age instead of counting sleep duration")
 
+    // priorityRow selects the newest pane within each priority tier (blocked > done > working).
+    var prioStore = Store(sources: [.local])
+    prioStore.succeed("local", generation: prioStore.begin("local"), agents: parse([
+        agent("a-blk-old", "blocked"),
+        agent("z-wrk-old", "working"),
+    ]), now: seconds(10))
+    prioStore.succeed("local", generation: prioStore.begin("local"), agents: parse([
+        agent("a-blk-old", "blocked"),
+        agent("z-blk-new", "blocked"),
+        agent("z-wrk-old", "working"),
+        agent("a-wrk-new", "working"),
+    ]), now: seconds(20))
+    check(SectionView.priorityRow(in: prioStore.view(now: seconds(25)))?.key.paneID == "z-blk-new",
+          "priorityRow picks the newest blocked pane over an older alphabetically-first blocked pane")
+    prioStore.succeed("local", generation: prioStore.begin("local"), agents: parse([
+        agent("a-done-old", "done"),
+        agent("z-wrk-old", "working"),
+    ]), now: seconds(30))
+    prioStore.succeed("local", generation: prioStore.begin("local"), agents: parse([
+        agent("a-done-old", "done"),
+        agent("z-done-new", "done"),
+        agent("z-wrk-old", "working"),
+    ]), now: seconds(40))
+    check(SectionView.priorityRow(in: prioStore.view(now: seconds(45)))?.key.paneID == "z-done-new",
+          "priorityRow picks the newest unread done pane when nothing is blocked")
+    prioStore.succeed("local", generation: prioStore.begin("local"), agents: parse([
+        agent("idle-only", "idle"),
+    ]), now: seconds(50))
+    check(SectionView.priorityRow(in: prioStore.view(now: seconds(55))) == nil,
+          "priorityRow returns nil when only idle panes exist so Cmd-click can just activate Herdr")
+
     // Auto-direction quadrant selection & gentle edge snapping
     let screenVis = CGRect(x: 0, y: 0, width: 1440, height: 900)
     check(PanelGeometry.automaticDirection(for: CGRect(x: 1300, y: 40, width: 112, height: 100), in: screenVis) == .topLeft,

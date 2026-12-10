@@ -655,51 +655,61 @@ struct OverlayLayoutCheck {
         controller.setFocusing(nil)
         blockedRow.mouseExited(with: exited)
 
-        // Quick-jump from STOP dog click, unread-ball double-click, and compact badge status pills.
-        var jumped: RowView?
-        controller.onSelect = { jumped = $0 }
-        let dogDown = NSEvent.mouseEvent(with: .leftMouseDown, location: dog.convert(NSPoint(x: dog.bounds.midX, y: dog.bounds.midY), to: nil),
-                                         modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber, context: nil,
-                                         eventNumber: 0, clickCount: 1, pressure: 0)!
-        let dogUp = NSEvent.mouseEvent(with: .leftMouseUp, location: dog.convert(NSPoint(x: dog.bounds.midX, y: dog.bounds.midY), to: nil),
-                                       modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber, context: nil,
-                                       eventNumber: 0, clickCount: 1, pressure: 0)!
-        dog.mouseDown(with: dogDown)
-        dog.mouseUp(with: dogUp)
-        require(jumped?.key.paneID == "blk", "clicking STOP mascot jumps directly to the blocked agent")
-        jumped = nil
-        require(dog.accessibilityLabel() == "Open blocked agent" && dog.accessibilityPerformPress() && jumped?.key.paneID == "blk",
-                "VoiceOver press on STOP mascot opens the blocked agent with an accurate label")
+        // Universal Command-click anywhere on the overlay jumps by priority (blocked > done > working > activate Herdr),
+        // while plain clicks never hijack into quick-jump.
+        var quickJumpCalled = 0
+        var quickJumpRow: RowView?
+        controller.onQuickJump = { row in
+            quickJumpCalled += 1
+            quickJumpRow = row
+        }
+        var rowSelected: RowView?
+        controller.onSelect = { rowSelected = $0 }
+        let dogLoc = dog.convert(NSPoint(x: dog.bounds.midX, y: dog.bounds.midY), to: nil)
+        let plainDogDown = NSEvent.mouseEvent(with: .leftMouseDown, location: dogLoc,
+                                              modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber, context: nil,
+                                              eventNumber: 0, clickCount: 1, pressure: 0)!
+        let plainDogUp = NSEvent.mouseEvent(with: .leftMouseUp, location: dogLoc,
+                                            modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber, context: nil,
+                                            eventNumber: 0, clickCount: 1, pressure: 0)!
+        dog.mouseDown(with: plainDogDown)
+        dog.mouseUp(with: plainDogUp)
+        require(quickJumpCalled == 0 && rowSelected == nil,
+                "plain click on STOP mascot does not trigger quick-jump")
+        require(dog.accessibilityLabel() == "Pet status dog" && dog.accessibilityPerformPress() && quickJumpCalled == 0,
+                "VoiceOver press on mascot remains the pet action")
+
+        // Command-click via panel.sendEvent (works across dog, cards, headers, and background).
+        func sendCmdClick(at location: NSPoint) {
+            let down = NSEvent.mouseEvent(with: .leftMouseDown, location: location,
+                                          modifierFlags: [.command], timestamp: 0, windowNumber: panel.windowNumber, context: nil,
+                                          eventNumber: 0, clickCount: 1, pressure: 0)!
+            let up = NSEvent.mouseEvent(with: .leftMouseUp, location: location,
+                                        modifierFlags: [.command], timestamp: 0, windowNumber: panel.windowNumber, context: nil,
+                                        eventNumber: 0, clickCount: 1, pressure: 0)!
+            panel.sendEvent(down)
+            panel.sendEvent(up)
+        }
+        sendCmdClick(at: NSPoint(x: root.bounds.midX, y: root.bounds.midY))
+        require(quickJumpCalled == 1 && quickJumpRow?.key.paneID == "blk",
+                "Command-click on the overlay jumps to the highest-priority blocked agent")
 
         controller.setAutoHide(true)
+        try renderUI([agent("dun", "done", "ready"), agent("wrk", "working", "building")], at: baseT + seconds(100))
         root.layoutSubtreeIfNeeded()
-        let jumpBadge = badge(in: controller)!
-        let badgeWindowPoint = jumpBadge.convert(NSPoint(x: jumpBadge.bounds.midX, y: jumpBadge.bounds.midY), to: nil)
-        let dogWindowPoint = dog.convert(NSPoint(x: dog.bounds.midX, y: dog.bounds.midY), to: nil)
-        require(!controller.shouldExpandForHover(at: badgeWindowPoint) && controller.shouldExpandForHover(at: dogWindowPoint),
-                "auto-hide excludes compact badge from hover expansion so pills stay clickable while hovering the dog expands")
-        let jumpCounters = jumpBadge.arrangedSubviews.first as! NSStackView
-        let donePill = jumpCounters.arrangedSubviews[2]
-        let pillLoc = donePill.convert(NSPoint(x: donePill.bounds.midX, y: donePill.bounds.midY), to: nil)
-        let pillUp = NSEvent.mouseEvent(with: .leftMouseUp, location: pillLoc, modifierFlags: [], timestamp: 0,
-                                        windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 0)!
-        jumped = nil
-        donePill.mouseUp(with: pillUp)
-        require(jumped?.key.paneID == "dun", "clicking a compact badge status pill jumps directly to a matching agent")
+        sendCmdClick(at: dog.convert(NSPoint(x: dog.bounds.midX, y: dog.bounds.midY), to: nil))
+        require(quickJumpCalled == 2 && quickJumpRow?.key.paneID == "dun",
+                "Command-click jumps to unread done agent ahead of working when nothing is blocked")
 
-        // Double-click dog while holding blue ball (waitingForRead) opens the unread done agent.
-        try renderUI([agent("dun", "done", "ready")], at: baseT + seconds(100))
+        try renderUI([agent("idl", "idle", "quiet")], at: baseT + seconds(110))
         root.layoutSubtreeIfNeeded()
-        let dogDoubleDown = NSEvent.mouseEvent(with: .leftMouseDown, location: dog.convert(NSPoint(x: dog.bounds.midX, y: dog.bounds.midY), to: nil),
-                                               modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber, context: nil,
-                                               eventNumber: 0, clickCount: 2, pressure: 0)!
-        let dogDoubleUp = NSEvent.mouseEvent(with: .leftMouseUp, location: dog.convert(NSPoint(x: dog.bounds.midX, y: dog.bounds.midY), to: nil),
-                                             modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber, context: nil,
-                                             eventNumber: 0, clickCount: 2, pressure: 0)!
-        jumped = nil
-        dog.mouseDown(with: dogDoubleDown)
-        dog.mouseUp(with: dogDoubleUp)
-        require(jumped?.key.paneID == "dun", "double-clicking mascot with unread ball jumps to the done agent")
+        sendCmdClick(at: dog.convert(NSPoint(x: dog.bounds.midX, y: dog.bounds.midY), to: nil))
+        require(quickJumpCalled == 3 && quickJumpRow == nil,
+                "Command-click when idle still invokes quick-jump with nil row to activate Herdr")
+
+        // Restore an active agent so compact badge exists for context menu and drag checks below.
+        try renderUI([agent("dun", "done", "ready")], at: baseT + seconds(115))
+        root.layoutSubtreeIfNeeded()
 
         // Right-click context menu provider reaches dog, compact badge, and rows.
         let stubMenu = NSMenu(title: "Context")
