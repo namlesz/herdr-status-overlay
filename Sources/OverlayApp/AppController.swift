@@ -1,7 +1,93 @@
 import AppKit
 import OverlayCore
 
-final class AppController: NSObject, NSApplicationDelegate {
+/// Compact inline slider embedded inside an `NSMenuItem` for live preference adjustments without modal alerts.
+private final class SliderMenuItemView: NSView {
+    private let titleLabel: NSTextField
+    private let valueButton: NSButton
+    private let slider: NSSlider
+    private let range: ClosedRange<Int>
+    private let defaultValue: Int
+    private let snapTarget: Int?
+    private let onChange: (Int, Bool) -> Void
+
+    init(title: String, value: Int, range: ClosedRange<Int>, defaultValue: Int,
+         snapTarget: Int? = nil, accessibilityLabel: String,
+         onChange: @escaping (Int, Bool) -> Void) {
+        self.range = range
+        self.defaultValue = defaultValue
+        self.snapTarget = snapTarget
+        self.onChange = onChange
+
+        titleLabel = NSTextField(labelWithString: title)
+        titleLabel.font = .systemFont(ofSize: 12, weight: .medium)
+        titleLabel.textColor = .labelColor
+
+        valueButton = NSButton(title: "\(value)%", target: nil, action: nil)
+        valueButton.isBordered = false
+        valueButton.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
+        valueButton.contentTintColor = .secondaryLabelColor
+        valueButton.toolTip = "Click to reset to \(defaultValue)%"
+
+        slider = NSSlider(value: Double(value), minValue: Double(range.lowerBound),
+                          maxValue: Double(range.upperBound), target: nil, action: nil)
+        slider.isContinuous = true
+        slider.controlSize = .small
+        slider.setAccessibilityLabel(accessibilityLabel)
+
+        super.init(frame: NSRect(x: 0, y: 0, width: 236, height: 48))
+        valueButton.target = self
+        valueButton.action = #selector(resetValue)
+        slider.target = self
+        slider.action = #selector(sliderChanged(_:))
+
+        let header = NSStackView(views: [titleLabel, NSView(), valueButton])
+        header.orientation = .horizontal
+        header.alignment = .centerY
+        header.translatesAutoresizingMaskIntoConstraints = false
+
+        slider.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(header)
+        addSubview(slider)
+
+        NSLayoutConstraint.activate([
+            header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            header.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            header.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            slider.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            slider.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            slider.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 3),
+            slider.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unsupported") }
+
+    func syncValue(_ value: Int) {
+        let clamped = min(max(value, range.lowerBound), range.upperBound)
+        slider.integerValue = clamped
+        valueButton.title = "\(clamped)%"
+    }
+
+    @objc private func sliderChanged(_ sender: NSSlider) {
+        var value = Int(sender.doubleValue.rounded())
+        if let snapTarget, abs(value - snapTarget) <= 3 {
+            value = snapTarget
+            sender.doubleValue = Double(value)
+        }
+        value = min(max(value, range.lowerBound), range.upperBound)
+        valueButton.title = "\(value)%"
+        let finished = NSApp.currentEvent?.type == .leftMouseUp
+        onChange(value, finished)
+    }
+
+    @objc private func resetValue() {
+        syncValue(defaultValue)
+        onChange(defaultValue, true)
+    }
+}
+
+final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private static let terminalBundleID = "dev.herdr.app"
     private var herdrPresence: HerdrPresence?
@@ -11,11 +97,8 @@ final class AppController: NSObject, NSApplicationDelegate {
     private let panel: PanelController
     private let delivery = LatestSections()
     private var statusItem: NSStatusItem?
-    private var toggleItem: NSMenuItem?
-    private var autoHideItem: NSMenuItem?
-    private var celebrationMenu: NSMenu?
-    private var dogScaleItem: NSMenuItem?
-    private var badgeOpacityItem: NSMenuItem?
+    private var statusDot: CALayer?
+    private var latestSections: [SectionView] = []
     private var timer: Timer?
     private var stopping = false
     private let focusQueue = DispatchQueue(label: "overlay.focus")
@@ -39,13 +122,24 @@ final class AppController: NSObject, NSApplicationDelegate {
         let delivery = self.delivery
         model.onChange = { [weak self] views in
             if delivery.replace(views) {
-                DispatchQueue.main.async { self?.panel.render(delivery.take()) }
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    let sections = delivery.take()
+                    self.latestSections = sections
+                    self.panel.render(sections)
+                    self.updateStatusItemAppearance()
+                }
             }
         }
         panel.onSelect = { [weak self] row in self?.open(row) }
-        panel.render(model.snapshot())
+        panel.contextMenuProvider = { [weak self] in self?.buildControlMenu() ?? NSMenu() }
+        panel.onStateChange = { [weak self] in self?.updateStatusItemAppearance() }
+        let initial = model.snapshot()
+        latestSections = initial
+        panel.render(initial)
         panel.restoreVisibility()
         installStatusItem()
+        updateStatusItemAppearance()
         let workspace = NSWorkspace.shared
         herdrPresence = HerdrPresence(frontmost: workspace.frontmostApplication?.bundleIdentifier == Self.terminalBundleID,
                                       now: ProcessInfo.processInfo.systemUptime)
@@ -72,6 +166,7 @@ final class AppController: NSObject, NSApplicationDelegate {
             }
         }
     }
+
     func shutdown() {
         guard !stopping else { return }
         stopping = true
@@ -87,17 +182,24 @@ final class AppController: NSObject, NSApplicationDelegate {
     /// Activates the Herdr GUI and selects the stable terminal address through its focus command.
     private func open(_ row: RowView) {
         guard row.sourceID == source.id,
-              let arguments = source.focusArguments(paneID: row.key.paneID) else { return NSSound.beep() }
+              let arguments = source.focusArguments(paneID: row.key.paneID) else {
+            panel.flashFocusFailure(for: row.key)
+            return NSSound.beep()
+        }
         // Not after the focus command: remote focus over ssh would delay the switch by seconds.
         Self.activateTerminal()
         // Extra focus commands while one is in flight would only queue up.
         guard !focusing else { return }
         focusing = true
+        let key = row.key
+        panel.setFocusing(key)
         focusQueue.async { [focusRunner] in
             let outcome = focusRunner.run(arguments)
             DispatchQueue.main.async {
                 self.focusing = false
+                self.panel.setFocusing(nil)
                 if case .exited(0, _, _) = outcome { return }
+                self.panel.flashFocusFailure(for: key)
                 NSSound.beep()
             }
         }
@@ -115,142 +217,205 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     private func installStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.button?.title = "HSO"
-        item.button?.setAccessibilityLabel("Herdr Status Overlay")
+        if let button = item.button {
+            if let symbol = NSImage(systemSymbolName: "pawprint.fill", accessibilityDescription: "Herdr Status Overlay")?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 13.5, weight: .medium)) {
+                symbol.isTemplate = true
+                button.image = symbol
+                button.imagePosition = .imageOnly
+            } else {
+                button.title = "HSO"
+            }
+            button.wantsLayer = true
+            let dot = CALayer()
+            dot.cornerRadius = 3
+            dot.borderColor = NSColor.black.withAlphaComponent(0.35).cgColor
+            dot.borderWidth = 0.5
+            dot.opacity = 0
+            button.layer?.addSublayer(dot)
+            statusDot = dot
+            button.setAccessibilityLabel("Herdr Status Overlay")
+        }
         let menu = NSMenu()
-        let toggle = NSMenuItem(title: "", action: #selector(toggle), keyEquivalent: "")
+        menu.delegate = self
+        populateControlMenu(menu)
+        item.menu = menu
+        statusItem = item
+    }
+
+    private func updateStatusItemAppearance() {
+        guard let button = statusItem?.button else { return }
+        button.appearsDisabled = !panel.isVisibilityEnabled
+        let counts = SectionView.activeCounts(in: latestSections)
+        let dotColor: NSColor?
+        var summaryParts: [String] = []
+        if let counts {
+            if let n = counts[.blocked], n > 0 { summaryParts.append("\(n) blocked") }
+            if let n = counts[.working], n > 0 { summaryParts.append("\(n) in progress") }
+            if let n = counts[.done], n > 0 { summaryParts.append("\(n) done") }
+            if (counts[.blocked] ?? 0) > 0 {
+                dotColor = .systemYellow
+            } else if (counts[.working] ?? 0) > 0 {
+                dotColor = .systemBlue
+            } else if (counts[.done] ?? 0) > 0 {
+                dotColor = .systemGreen
+            } else {
+                dotColor = nil
+            }
+        } else {
+            dotColor = latestSections.isEmpty ? nil : .systemGray
+            if !latestSections.isEmpty { summaryParts.append("unavailable") }
+        }
+        if let dot = statusDot {
+            let bounds = button.bounds
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            dot.frame = CGRect(x: max(14, bounds.width - 8), y: 4, width: 6, height: 6)
+            if let dotColor {
+                dot.backgroundColor = dotColor.cgColor
+                dot.opacity = panel.isVisibilityEnabled ? 1 : 0.45
+            } else {
+                dot.opacity = 0
+            }
+            CATransaction.commit()
+        }
+        let statusText = summaryParts.isEmpty ? "idle" : summaryParts.joined(separator: " · ")
+        let visibilityNote = panel.isVisibilityEnabled ? "" : " (hidden)"
+        let description = "Herdr Status Overlay — \(statusText)\(visibilityNote)"
+        button.toolTip = description
+        button.setAccessibilityLabel(description)
+    }
+
+    private func buildControlMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.delegate = self
+        populateControlMenu(menu)
+        return menu
+    }
+
+    private func populateControlMenu(_ menu: NSMenu) {
+        menu.removeAllItems()
+
+        let toggle = NSMenuItem(title: panel.isVisibilityEnabled ? "Hide panel" : "Show panel",
+                                action: #selector(toggle), keyEquivalent: "")
         toggle.target = self
         menu.addItem(toggle)
+
         let autoHide = NSMenuItem(title: "Auto-hide", action: #selector(toggleAutoHide), keyEquivalent: "")
         autoHide.target = self
         autoHide.state = panel.isAutoHideEnabled ? .on : .off
         menu.addItem(autoHide)
-        autoHideItem = autoHide
+
         let celebration = NSMenuItem(title: "Celebration effect", action: nil, keyEquivalent: "")
         let celebrations = NSMenu()
+        let currentCelebration = panel.celebrationEffect.rawValue
         let offChoice = NSMenuItem(title: "Off", action: #selector(selectCelebrationEffect(_:)), keyEquivalent: "")
         offChoice.target = self
         offChoice.representedObject = CelebrationSelection.off.rawValue
+        offChoice.state = currentCelebration == CelebrationSelection.off.rawValue ? .on : .off
         celebrations.addItem(offChoice)
         let randomChoice = NSMenuItem(title: "Random", action: #selector(selectCelebrationEffect(_:)), keyEquivalent: "")
         randomChoice.target = self
         randomChoice.representedObject = CelebrationSelection.random.rawValue
+        randomChoice.state = currentCelebration == CelebrationSelection.random.rawValue ? .on : .off
         celebrations.addItem(randomChoice)
         celebrations.addItem(.separator())
         for effect in CelebrationEffect.allCases {
             let choice = NSMenuItem(title: effect.title, action: #selector(selectCelebrationEffect(_:)), keyEquivalent: "")
             choice.target = self
-            choice.representedObject = CelebrationSelection.fixed(effect).rawValue
+            let raw = CelebrationSelection.fixed(effect).rawValue
+            choice.representedObject = raw
+            choice.state = currentCelebration == raw ? .on : .off
             celebrations.addItem(choice)
         }
         celebration.submenu = celebrations
         menu.addItem(celebration)
-        celebrationMenu = celebrations
-        updateCelebrationMenuState()
-        let dogScale = NSMenuItem(title: "Dog scale: \(panel.dogScalePercent)%…", action: #selector(changeDogScale), keyEquivalent: "")
-        dogScale.target = self
-        menu.addItem(dogScale)
-        dogScaleItem = dogScale
-        let badgeOpacity = NSMenuItem(title: "Badge opacity: \(panel.badgeOpacityPercent)%…", action: #selector(changeBadgeOpacity), keyEquivalent: "")
-        badgeOpacity.target = self
-        menu.addItem(badgeOpacity)
-        badgeOpacityItem = badgeOpacity
+
         let position = NSMenuItem(title: "Panel position", action: nil, keyEquivalent: "")
         let positions = NSMenu()
+        let autoPos = NSMenuItem(title: "Auto (follow corner)", action: #selector(selectAutoDirection), keyEquivalent: "")
+        autoPos.target = self
+        autoPos.state = panel.isAutoDirectionEnabled ? .on : .off
+        positions.addItem(autoPos)
+        positions.addItem(.separator())
         for direction in PanelDirection.allCases {
             let choice = NSMenuItem(title: direction.title, action: #selector(selectDirection(_:)), keyEquivalent: "")
             choice.target = self
             choice.representedObject = direction.rawValue
-            choice.state = direction == panel.direction ? .on : .off
+            choice.state = (!panel.isAutoDirectionEnabled && direction == panel.direction) ? .on : .off
             positions.addItem(choice)
         }
         position.submenu = positions
         menu.addItem(position)
+
+        menu.addItem(.separator())
+
+        let scaleItem = NSMenuItem()
+        scaleItem.view = SliderMenuItemView(
+            title: "Dog scale",
+            value: panel.dogScalePercent,
+            range: PanelState.dogScalePercentRange,
+            defaultValue: 100,
+            snapTarget: 100,
+            accessibilityLabel: "Dog scale percentage"
+        ) { [weak self] percent, save in
+            self?.panel.setDogScalePercent(percent, save: save)
+        }
+        menu.addItem(scaleItem)
+
+        let opacityItem = NSMenuItem()
+        opacityItem.view = SliderMenuItemView(
+            title: "Badge opacity",
+            value: panel.badgeOpacityPercent,
+            range: PanelState.badgeOpacityPercentRange,
+            defaultValue: 64,
+            snapTarget: nil,
+            accessibilityLabel: "Badge opacity percentage"
+        ) { [weak self] percent, save in
+            self?.panel.setBadgeOpacityPercent(percent, save: save)
+        }
+        menu.addItem(opacityItem)
+
         menu.addItem(.separator())
         let quit = NSMenuItem(title: "Quit overlay", action: #selector(quit), keyEquivalent: "")
         quit.target = self
         menu.addItem(quit)
-        item.menu = menu
-        statusItem = item
-        toggleItem = toggle
-        updateToggleTitle()
     }
 
-    private func updateToggleTitle() {
-        toggleItem?.title = panel.isVisibilityEnabled ? "Hide panel" : "Show panel"
+    // MARK: NSMenuDelegate
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        if menu === statusItem?.menu {
+            populateControlMenu(menu)
+        }
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        panel.saveState()
     }
 
     @objc private func toggle() {
         panel.setVisible(!panel.isVisibilityEnabled)
-        updateToggleTitle()
+        updateStatusItemAppearance()
     }
 
     @objc private func toggleAutoHide() {
         panel.setAutoHide(!panel.isAutoHideEnabled)
-        autoHideItem?.state = panel.isAutoHideEnabled ? .on : .off
     }
 
     @objc private func selectCelebrationEffect(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String,
               let selection = CelebrationSelection(rawValue: raw) else { return }
         panel.setCelebrationEffect(selection, preview: selection.isEnabled)
-        updateCelebrationMenuState()
     }
 
-    private func updateCelebrationMenuState() {
-        let current = panel.celebrationEffect.rawValue
-        for item in celebrationMenu?.items ?? [] where !item.isSeparatorItem {
-            item.state = (item.representedObject as? String) == current ? .on : .off
-        }
-    }
-
-    @objc private func changeDogScale() {
-        guard let percent = editPercentage("Dog scale", value: panel.dogScalePercent,
-                                           range: PanelState.dogScalePercentRange) else { return }
-        panel.setDogScalePercent(percent)
-        dogScaleItem?.title = "Dog scale: \(panel.dogScalePercent)%…"
-    }
-
-    @objc private func changeBadgeOpacity() {
-        guard let percent = editPercentage("Badge opacity", value: panel.badgeOpacityPercent,
-                                           range: PanelState.badgeOpacityPercentRange,
-                                           note: "Reduce Transparency keeps the badge background opaque.") else { return }
-        panel.setBadgeOpacityPercent(percent)
-        badgeOpacityItem?.title = "Badge opacity: \(panel.badgeOpacityPercent)%…"
-    }
-
-    private func editPercentage(_ title: String, value: Int, range: ClosedRange<Int>, note: String? = nil) -> Int? {
-        let limits = "\(range.lowerBound)–\(range.upperBound)"
-        let field = NSTextField(string: String(value))
-        field.setAccessibilityLabel("\(title) percentage")
-        field.placeholderString = limits
-        field.frame = NSRect(x: 0, y: 0, width: 180, height: 24)
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = "Enter a whole-number percentage from \(limits)." + (note.map { " " + $0 } ?? "")
-        alert.accessoryView = field
-        alert.addButton(withTitle: "Apply")
-        alert.addButton(withTitle: "Cancel")
-        alert.window.initialFirstResponder = field
-        NSApp.activate(ignoringOtherApps: true)
-        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
-        guard let percent = PanelState.parsePercent(field.stringValue, in: range) else {
-            let error = NSAlert()
-            error.messageText = "Invalid percentage"
-            error.informativeText = "Enter a whole number from \(limits). The setting was not changed."
-            error.addButton(withTitle: "OK")
-            error.runModal()
-            return nil
-        }
-        return percent
+    @objc private func selectAutoDirection() {
+        panel.setAutoDirection(true)
     }
 
     @objc private func selectDirection(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let direction = PanelDirection(rawValue: raw) else { return }
         panel.setDirection(direction)
-        for item in sender.menu?.items ?? [] {
-            item.state = (item.representedObject as? String) == direction.rawValue ? .on : .off
-        }
     }
 
     @objc private func quit() { shutdown() }

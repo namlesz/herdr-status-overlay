@@ -3,6 +3,30 @@ public enum ReadFailure: Equatable {
     case timeout, oversized, malformed
 }
 
+/// Compact human-readable time-in-state formatting for active agent rows.
+public enum RowDuration {
+    public static func label(elapsed: UInt64, status: DisplayStatus) -> String? {
+        switch status {
+        case .blocked, .working, .done: break
+        case .idle, .unknown: return nil
+        }
+        let totalSeconds = Int(elapsed / 1_000_000_000)
+        guard totalSeconds >= 10 else { return nil }
+        if totalSeconds < 60 {
+            return "\((totalSeconds / 10) * 10)s"
+        }
+        let minutes = totalSeconds / 60
+        if minutes < 60 {
+            return "\(minutes)m"
+        }
+        return "\(minutes / 60)h"
+    }
+
+    public static func isUrgent(elapsed: UInt64, status: DisplayStatus) -> Bool {
+        status == .blocked && elapsed >= seconds(60)
+    }
+}
+
 public struct RowView: Equatable {
     public let sourceID: String
     public let key: AgentKey
@@ -12,6 +36,24 @@ public struct RowView: Equatable {
     public let activity: String?
     /// Continuous-fresh completion event timestamp, retained across coalesced UI delivery.
     public let completionEventAt: UInt64?
+    /// Coarse time-in-state label (e.g. "30s", "4m", "1h") for active rows.
+    public let statusDuration: String?
+    /// True when a blocked row has been waiting long enough to warrant extra visual urgency.
+    public let urgentDuration: Bool
+
+    public init(sourceID: String, key: AgentKey, status: DisplayStatus, label: String,
+                place: String?, activity: String?, completionEventAt: UInt64?,
+                statusDuration: String? = nil, urgentDuration: Bool = false) {
+        self.sourceID = sourceID
+        self.key = key
+        self.status = status
+        self.label = label
+        self.place = place
+        self.activity = activity
+        self.completionEventAt = completionEventAt
+        self.statusDuration = statusDuration
+        self.urgentDuration = urgentDuration
+    }
 }
 
 public struct SectionView: Equatable {
@@ -48,6 +90,18 @@ public struct SectionView: Equatable {
         }
         return counts
     }
+
+    /// Selects the highest-priority fresh row for quick-jump actions, optionally filtered by status.
+    public static func priorityRow(in sections: [SectionView], matching status: DisplayStatus? = nil) -> RowView? {
+        let rows = sections.filter { !$0.stale }.flatMap(\.rows)
+        if let status {
+            return rows.first { $0.status == status }
+        }
+        for candidate in [DisplayStatus.blocked, .done, .working] {
+            if let match = rows.first(where: { $0.status == candidate }) { return match }
+        }
+        return nil
+    }
 }
 
 /// Per-source state. Not thread-safe; `OverlayModel` serializes access.
@@ -61,6 +115,7 @@ public struct Store {
         var invalidation: Invalidation?
         var generation: UInt64 = 0
         var tracker = CompletionTracker()
+        var statusSince: [AgentKey: (status: DisplayStatus, since: UInt64)] = [:]
     }
 
     private var sources: [Source]
@@ -82,13 +137,26 @@ public struct Store {
         let stale = isStale(sources[index], now: now)
         // Availability filtering is not evidence that the event stream is alive.
         guard refresh || !stale else { return false }
-        if stale { sources[index].tracker.rebaseline() }
+        if stale {
+            sources[index].tracker.rebaseline()
+            sources[index].statusSince = [:]
+        }
         sources[index].agents = agents
         if refresh {
             sources[index].lastSuccess = now
             sources[index].invalidation = nil
         }
         sources[index].tracker.apply(agents, now: now)
+        var nextSince: [AgentKey: (status: DisplayStatus, since: UInt64)] = [:]
+        for agent in agents {
+            let status = sources[index].tracker.display(agent)
+            if let previous = sources[index].statusSince[agent.key], previous.status == status {
+                nextSince[agent.key] = previous
+            } else {
+                nextSince[agent.key] = (status, now)
+            }
+        }
+        sources[index].statusSince = nextSince
         return true
     }
     public mutating func heartbeat(_ id: String, now: UInt64) {
@@ -102,11 +170,13 @@ public struct Store {
         guard let index = index(id), sources[index].generation == generation else { return }
         sources[index].invalidation = .failure(failure)
         sources[index].tracker.rebaseline()
+        sources[index].statusSince = [:]
     }
 
     public mutating func rebaseline(_ id: String) {
         guard let index = index(id) else { return }
         sources[index].tracker.rebaseline()
+        sources[index].statusSince = [:]
     }
     /// Everything read before sleep is outdated, including reads still in flight.
     public mutating func wake() {
@@ -114,6 +184,7 @@ public struct Store {
             sources[index].generation += 1
             sources[index].invalidation = .wake
             sources[index].tracker.rebaseline()
+            sources[index].statusSince = [:]
         }
     }
 
@@ -125,6 +196,7 @@ public struct Store {
             sources[index].agents = []
             sources[index].lastSuccess = nil
             sources[index].tracker.clear()
+            sources[index].statusSince = [:]
         }
     }
 
@@ -136,10 +208,13 @@ public struct Store {
             for agent in source.agents {
                 let status = source.tracker.display(agent)
                 counts[status, default: 0] += 1
+                let age = stale ? nil : source.statusSince[agent.key].map { elapsed(since: $0.since, now: now) }
                 rows.append(RowView(sourceID: source.config.id, key: agent.key, status: status,
                                     label: agent.label,
                                     place: agent.place, activity: agent.activity,
-                                    completionEventAt: agent.hasActiveRecords ? nil : source.tracker.completionEventAt(agent.key)))
+                                    completionEventAt: agent.hasActiveRecords ? nil : source.tracker.completionEventAt(agent.key),
+                                    statusDuration: age.flatMap { RowDuration.label(elapsed: $0, status: status) },
+                                    urgentDuration: age.map { RowDuration.isUrgent(elapsed: $0, status: status) } ?? false))
             }
             rows.sort {
                 let order: [DisplayStatus] = [.blocked, .working, .done, .unknown, .idle]

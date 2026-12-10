@@ -39,6 +39,8 @@ public struct PanelState: Codable {
         }
     }
     public var direction: PanelDirection = .topLeft
+    /// When enabled, dragging the mascot automatically chooses the expansion quadrant.
+    public var autoDirection = false
     /// Older manual-mode files stored the full panel, not the fixed mascot footprint.
     public var mascotAnchored = false
 
@@ -58,7 +60,7 @@ public struct PanelState: Codable {
 
     private enum CodingKeys: String, CodingKey {
         case visible, dogScalePercent, badgeOpacityPercent, minimized, autoHide,
-             confettiOnComplete, celebrationEffect, direction, mascotAnchored, screen, left, top
+             confettiOnComplete, celebrationEffect, direction, autoDirection, mascotAnchored, screen, left, top
     }
 
     public init(from decoder: Decoder) throws {
@@ -78,6 +80,7 @@ public struct PanelState: Codable {
             celebrationEffect = legacyConfetti ? .fixed(.confetti) : .off
         }
         direction = try values.decodeIfPresent(PanelDirection.self, forKey: .direction) ?? .topLeft
+        autoDirection = try values.decodeIfPresent(Bool.self, forKey: .autoDirection) ?? false
         mascotAnchored = try values.decodeIfPresent(Bool.self, forKey: .mascotAnchored) ?? false
         screen = try values.decodeIfPresent(UInt32.self, forKey: .screen)
         left = try values.decodeIfPresent(Double.self, forKey: .left)
@@ -94,6 +97,7 @@ public struct PanelState: Codable {
         try container.encode(confettiOnComplete, forKey: .confettiOnComplete)
         try container.encode(celebrationEffect, forKey: .celebrationEffect)
         try container.encode(direction, forKey: .direction)
+        try container.encode(autoDirection, forKey: .autoDirection)
         try container.encode(mascotAnchored, forKey: .mascotAnchored)
         try container.encodeIfPresent(screen, forKey: .screen)
         try container.encodeIfPresent(left, forKey: .left)

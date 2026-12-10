@@ -577,6 +577,18 @@ public enum MascotAnimation {
         pointerInside && mood != .blocked ? .pointing : nil
     }
 
+    /// Playful lifted pose while dragging the mascot across the screen; STOP and Reduce Motion always win.
+    public static func dragFrame(for mood: MascotMood, reduceMotion: Bool) -> MascotFrame? {
+        guard !reduceMotion, mood != .blocked else { return nil }
+        switch mood {
+        case .sleeping: return .sleepyPeek
+        case .waitingForRead: return .holdingBall
+        case .unavailable: return .unavailable
+        case .working, .pairWorking, .celebrating: return .celebrating
+        case .blocked: return nil
+        }
+    }
+
     /// Smooth continuous vertical offset (pt): gentle sinusoidal breathing while asleep, bouncy hop while celebrating.
     public static func lift(for mood: MascotMood, elapsed: Double, reduceMotion: Bool) -> Double {
         guard !reduceMotion, elapsed.isFinite else { return 0 }

@@ -11,6 +11,7 @@ private final class FlippedView: NSView {
 private final class HoverTrackingView: NSView {
     var onHoverChange: (() -> Void)?
     var onHoverMove: (() -> Void)?
+    var onContextMenu: (() -> NSMenu?)?
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         for area in trackingAreas { removeTrackingArea(area) }
@@ -19,6 +20,81 @@ private final class HoverTrackingView: NSView {
     override func mouseEntered(with event: NSEvent) { onHoverChange?() }
     override func mouseExited(with event: NSEvent) { onHoverChange?() }
     override func mouseMoved(with event: NSEvent) { onHoverMove?() }
+    override func menu(for event: NSEvent) -> NSMenu? { onContextMenu?() }
+}
+
+/// Non-interactive edge indicators showing when the expanded list can scroll further.
+private final class ScrollOverflowView: NSView {
+    private let topFade = CAGradientLayer()
+    private let bottomFade = CAGradientLayer()
+    private var showTop = false
+    private var showBottom = false
+    private var reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        topFade.startPoint = CGPoint(x: 0.5, y: 0)
+        topFade.endPoint = CGPoint(x: 0.5, y: 1)
+        topFade.opacity = 0
+        bottomFade.startPoint = CGPoint(x: 0.5, y: 0)
+        bottomFade.endPoint = CGPoint(x: 0.5, y: 1)
+        bottomFade.opacity = 0
+        layer?.addSublayer(topFade)
+        layer?.addSublayer(bottomFade)
+        applyColors()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unsupported") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func setReduceTransparency(_ enabled: Bool) {
+        reduceTransparency = enabled
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        applyColors()
+        layoutFades()
+        CATransaction.commit()
+    }
+
+    func update(showTop: Bool, showBottom: Bool) {
+        self.showTop = showTop
+        self.showBottom = showBottom
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layoutFades()
+        topFade.opacity = showTop ? 1 : 0
+        bottomFade.opacity = showBottom ? 1 : 0
+        CATransaction.commit()
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layoutFades()
+        CATransaction.commit()
+    }
+
+    private func applyColors() {
+        if reduceTransparency {
+            let solid = NSColor(srgbRed: 0.34, green: 0.36, blue: 0.40, alpha: 1).cgColor
+            topFade.colors = [solid, solid]
+            bottomFade.colors = [solid, solid]
+        } else {
+            let edge = NSColor(srgbRed: 0.06, green: 0.07, blue: 0.09, alpha: 0.72).cgColor
+            let clear = NSColor(srgbRed: 0.06, green: 0.07, blue: 0.09, alpha: 0).cgColor
+            topFade.colors = [clear, edge]
+            bottomFade.colors = [edge, clear]
+        }
+    }
+
+    private func layoutFades() {
+        let fadeHeight: CGFloat = reduceTransparency ? 2 : 18
+        topFade.frame = CGRect(x: 0, y: max(0, bounds.height - fadeHeight), width: bounds.width, height: fadeHeight)
+        bottomFade.frame = CGRect(x: 0, y: 0, width: bounds.width, height: fadeHeight)
+    }
 }
 /// Illustrated dog frames, decoded lazily on demand with a bounded LRU cache so RAM stays low.
 private enum DogArt {
@@ -83,8 +159,139 @@ private final class DogView: NSView {
 
     private var sleepPhases: [Double] = []
     var onPet: (() -> Void)?
+    var onPrimaryClick: ((Int, NSEvent.ModifierFlags) -> Void)?
+    var onDragBegin: (() -> Void)?
+    var onContextMenu: (() -> NSMenu?)?
     var listCue: String? { didSet { if listCue != oldValue { needsDisplay = true } } }
     private let attentionDot = CALayer()
+    private var activeParticles: [CALayer] = []
+
+    func emitHearts(count: Int, celebration: Bool, reduceMotion: Bool) {
+        guard !reduceMotion, count > 0 else { return }
+        wantsLayer = true
+        guard let host = layer, bounds.width > 0, bounds.height > 0 else { return }
+        let clamped = min(count, 3)
+        let scale = bounds.width / Self.side
+        let colors: [NSColor] = celebration
+            ? [
+                NSColor(srgbRed: 0.98, green: 0.32, blue: 0.42, alpha: 1),
+                NSColor(srgbRed: 1.0, green: 0.72, blue: 0.25, alpha: 1),
+                NSColor(srgbRed: 1.0, green: 0.48, blue: 0.68, alpha: 1),
+            ]
+            : [
+                NSColor(srgbRed: 0.96, green: 0.26, blue: 0.36, alpha: 1),
+                NSColor(srgbRed: 1.0, green: 0.46, blue: 0.56, alpha: 1),
+                NSColor(srgbRed: 0.98, green: 0.36, blue: 0.48, alpha: 1),
+            ]
+        for index in 0..<clamped {
+            let particle = CATextLayer()
+            let fontSize = (celebration ? 15 : 13) * max(0.75, min(1.6, scale))
+            particle.string = celebration && index == 1 ? "★" : "♥"
+            particle.font = NSFont.systemFont(ofSize: fontSize, weight: .bold)
+            particle.fontSize = fontSize
+            particle.alignmentMode = .center
+            particle.foregroundColor = colors[index % colors.count].cgColor
+            particle.contentsScale = window?.backingScaleFactor ?? 2
+            particle.shadowColor = NSColor.black.cgColor
+            particle.shadowOpacity = 0.45
+            particle.shadowRadius = 2
+            particle.shadowOffset = .zero
+            let spread = CGFloat(index) - CGFloat(clamped - 1) / 2
+            let startX = bounds.midX + spread * (16 * scale)
+            let startY = bounds.height * 0.62
+            let size = ceil(fontSize * 1.35)
+            particle.bounds = CGRect(x: 0, y: 0, width: size, height: size)
+            particle.position = CGPoint(x: startX, y: startY)
+            particle.opacity = 0
+            host.addSublayer(particle)
+            activeParticles.append(particle)
+
+            let duration: CFTimeInterval = celebration ? 0.95 : 0.82
+            let delay = CFTimeInterval(index) * 0.07
+            let rise = (celebration ? 34 : 26) * max(0.7, min(1.5, scale))
+            let drift = spread * (12 * scale)
+
+            let posX = CAKeyframeAnimation(keyPath: "position.x")
+            posX.values = [startX, startX + drift * 0.5 + 3 * scale, startX + drift]
+            posX.keyTimes = [0, 0.5, 1]
+
+            let posY = CABasicAnimation(keyPath: "position.y")
+            posY.fromValue = startY
+            posY.toValue = startY + rise
+
+            let scaleAnim = CAKeyframeAnimation(keyPath: "transform.scale")
+            scaleAnim.values = [0.45, 1.18, 0.9]
+            scaleAnim.keyTimes = [0, 0.28, 1]
+
+            let opacity = CAKeyframeAnimation(keyPath: "opacity")
+            opacity.values = [0.0, 1.0, 0.92, 0.0]
+            opacity.keyTimes = [0, 0.16, 0.68, 1]
+
+            let group = CAAnimationGroup()
+            group.animations = [posX, posY, scaleAnim, opacity]
+            group.duration = duration
+            group.beginTime = CACurrentMediaTime() + delay
+            group.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            group.isRemovedOnCompletion = false
+            group.fillMode = .forwards
+
+            CATransaction.begin()
+            CATransaction.setCompletionBlock { [weak self, weak particle] in
+                particle?.removeFromSuperlayer()
+                self?.activeParticles.removeAll { $0 === particle }
+            }
+            particle.add(group, forKey: "heartFloat")
+            CATransaction.commit()
+        }
+    }
+
+    func emitPulseCue(color: NSColor, reduceMotion: Bool) {
+        guard !reduceMotion else { return }
+        wantsLayer = true
+        guard let host = layer, bounds.width > 0, bounds.height > 0 else { return }
+        let ring = CAShapeLayer()
+        let diameter = min(bounds.width, bounds.height) * 0.32
+        ring.bounds = CGRect(x: 0, y: 0, width: diameter, height: diameter)
+        ring.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        ring.path = CGPath(ellipseIn: ring.bounds, transform: nil)
+        ring.fillColor = nil
+        ring.strokeColor = color.cgColor
+        ring.lineWidth = 2
+        ring.opacity = 0
+        host.addSublayer(ring)
+        activeParticles.append(ring)
+
+        let scaleAnim = CABasicAnimation(keyPath: "transform.scale")
+        scaleAnim.fromValue = 0.7
+        scaleAnim.toValue = 2.1
+
+        let opacity = CAKeyframeAnimation(keyPath: "opacity")
+        opacity.values = [0.0, 0.9, 0.0]
+        opacity.keyTimes = [0, 0.25, 1]
+
+        let group = CAAnimationGroup()
+        group.animations = [scaleAnim, opacity]
+        group.duration = 0.42
+        group.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        group.isRemovedOnCompletion = false
+        group.fillMode = .forwards
+
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self, weak ring] in
+            ring?.removeFromSuperlayer()
+            self?.activeParticles.removeAll { $0 === ring }
+        }
+        ring.add(group, forKey: "tapRing")
+        CATransaction.commit()
+    }
+
+    func clearParticles() {
+        for particle in activeParticles {
+            particle.removeAllAnimations()
+            particle.removeFromSuperlayer()
+        }
+        activeParticles.removeAll()
+    }
 
     func showAttention(_ visible: Bool, towardTop: Bool, reduceMotion: Bool) {
         if attentionDot.superlayer == nil {
@@ -123,20 +330,34 @@ private final class DogView: NSView {
         let dy = event.locationInWindow.y - start.locationInWindow.y
         guard dx * dx + dy * dy >= 16 else { return }
         press = nil
+        onDragBegin?()
         window?.performDrag(with: start)
     }
     override func mouseUp(with event: NSEvent) {
         guard press != nil else { return }
         press = nil
-        if bounds.contains(convert(event.locationInWindow, from: nil)) { onPet?() }
+        guard bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+        if let onPrimaryClick {
+            onPrimaryClick(event.clickCount, event.modifierFlags)
+        } else {
+            onPet?()
+        }
     }
+    override func menu(for event: NSEvent) -> NSMenu? { onContextMenu?() }
     override func accessibilityPerformPress() -> Bool {
+        if let onPrimaryClick {
+            onPrimaryClick(1, [])
+            return true
+        }
         guard let onPet else { return false }
         onPet()
         return true
     }
     override func viewWillMove(toWindow newWindow: NSWindow?) {
-        if newWindow == nil { press = nil }
+        if newWindow == nil {
+            press = nil
+            clearParticles()
+        }
         super.viewWillMove(toWindow: newWindow)
     }
     var stairs: AutoHideStairs? { didSet { needsDisplay = true } }
@@ -218,12 +439,16 @@ private final class CardBackdropView: NSVisualEffectView {
         super.init(frame: .zero)
         material = .hudWindow
         blendingMode = .behindWindow
-        state = .active
         wantsLayer = true
-        if reduceTransparency {
+        setReduceTransparency(reduceTransparency)
+    }
+
+    func setReduceTransparency(_ enabled: Bool) {
+        if enabled {
             state = .inactive
             layer?.backgroundColor = NSColor(white: 0.12, alpha: 0.97).cgColor
         } else {
+            state = .active
             layer?.backgroundColor = NSColor.clear.cgColor
         }
     }
@@ -271,10 +496,74 @@ private func trackPointingHand(_ view: NSView) {
                                         owner: view, userInfo: ["pointingHand": true]))
 }
 
+/// Compact badge container that forwards right-click context menus.
+private final class CompactBadgeView: NSStackView {
+    var onContextMenu: (() -> NSMenu?)?
+    override func menu(for event: NSEvent) -> NSMenu? { onContextMenu?() }
+}
+
+/// Clickable status counter pill inside compact summaries for one-click jump to matching agents.
+private final class ClickableStatusPill: NSStackView {
+    private(set) var hovered = false
+    var onClick: (() -> Void)?
+    var onContextMenu: (() -> NSMenu?)?
+
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        frame.contains(point) ? self : nil
+    }
+    override func mouseDown(with event: NSEvent) {}
+    override func mouseUp(with event: NSEvent) {
+        if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick?() }
+    }
+    override func menu(for event: NSEvent) -> NSMenu? { onContextMenu?() }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackPointingHand(self)
+    }
+    override func mouseEntered(with event: NSEvent) {
+        hovered = true
+        NSCursor.pointingHand.set()
+        showHighlight(true)
+    }
+    override func mouseExited(with event: NSEvent) {
+        hovered = false
+        NSCursor.arrow.set()
+        showHighlight(false)
+    }
+    override func layout() {
+        super.layout()
+        if hovered { showHighlight(true) }
+    }
+
+    private let highlight: CALayer = {
+        let layer = CALayer()
+        layer.cornerRadius = 8
+        layer.backgroundColor = NSColor.white.withAlphaComponent(0.14).cgColor
+        layer.opacity = 0
+        return layer
+    }()
+
+    private func showHighlight(_ visible: Bool) {
+        wantsLayer = true
+        if highlight.superlayer == nil { layer?.insertSublayer(highlight, at: 0) }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        highlight.frame = bounds.insetBy(dx: -5, dy: -3)
+        CATransaction.commit()
+        highlight.opacity = visible ? 1 : 0
+    }
+}
+
 /// Agent row that reacts to a click without dragging the panel or needing it to be key first.
 private final class ClickableRow: NSStackView {
     private(set) var hovered = false
+    private var blockedAccentVisible = false
+    private var focusingActive = false
     var onClick: (() -> Void)?
+    var onContextMenu: (() -> NSMenu?)?
 
     override var mouseDownCanMoveWindow: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -287,6 +576,7 @@ private final class ClickableRow: NSStackView {
     override func mouseUp(with event: NSEvent) {
         if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick?() }
     }
+    override func menu(for event: NSEvent) -> NSMenu? { onContextMenu?() }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -306,9 +596,12 @@ private final class ClickableRow: NSStackView {
     override func layout() {
         super.layout()
         if hovered { showHighlight(true) }
+        if blockedAccentVisible { layoutBlockedLayers() }
+        if focusingActive || focusLayer.superlayer != nil { layoutFocusLayer() }
     }
 
     /// Soft backdrop under the hovered row, slightly wider than its content; rows sit on dark cards.
+    /// Kept strictly at sublayer index 0 so hover highlight layout remains deterministic.
     private let highlight: CALayer = {
         let layer = CALayer()
         layer.cornerRadius = 6
@@ -317,15 +610,120 @@ private final class ClickableRow: NSStackView {
         return layer
     }()
 
-    private func showHighlight(_ visible: Bool) {
+    private let blockedFill: CALayer = {
+        let layer = CALayer()
+        layer.cornerRadius = 6
+        layer.backgroundColor = NSColor.systemYellow.withAlphaComponent(0.11).cgColor
+        layer.opacity = 0
+        return layer
+    }()
+
+    private let blockedBar: CALayer = {
+        let layer = CALayer()
+        layer.cornerRadius = 1.25
+        layer.backgroundColor = NSColor.systemYellow.withAlphaComponent(0.85).cgColor
+        layer.opacity = 0
+        return layer
+    }()
+
+    private let focusLayer: CALayer = {
+        let layer = CALayer()
+        layer.cornerRadius = 6
+        layer.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.24).cgColor
+        layer.opacity = 0
+        return layer
+    }()
+
+    private func ensureHighlightAtIndexZero() {
         wantsLayer = true
         if highlight.superlayer == nil { layer?.insertSublayer(highlight, at: 0) }
+    }
+
+    private func showHighlight(_ visible: Bool) {
+        ensureHighlightAtIndexZero()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         highlight.frame = bounds.insetBy(dx: -6, dy: -2)
         CATransaction.commit()
         // Implicit animation fades the backdrop in and out.
         highlight.opacity = visible ? 1 : 0
+    }
+
+    func setBlockedAccent(_ visible: Bool) {
+        blockedAccentVisible = visible
+        guard visible || blockedFill.superlayer != nil else { return }
+        ensureHighlightAtIndexZero()
+        if blockedFill.superlayer == nil { layer?.insertSublayer(blockedFill, above: highlight) }
+        if blockedBar.superlayer == nil { layer?.insertSublayer(blockedBar, above: blockedFill) }
+        layoutBlockedLayers()
+        blockedFill.opacity = visible ? 1 : 0
+        blockedBar.opacity = visible ? 1 : 0
+    }
+
+    private func layoutBlockedLayers() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let box = bounds.insetBy(dx: -6, dy: -2)
+        blockedFill.frame = box
+        blockedBar.frame = CGRect(x: box.minX + 1, y: box.minY + 3, width: 2.5, height: max(0, box.height - 6))
+        CATransaction.commit()
+    }
+
+    func setFocusing(_ active: Bool, reduceMotion: Bool) {
+        focusingActive = active
+        guard active || focusLayer.superlayer != nil else { return }
+        ensureHighlightAtIndexZero()
+        if focusLayer.superlayer == nil {
+            let anchor = blockedBar.superlayer != nil ? blockedBar : highlight
+            layer?.insertSublayer(focusLayer, above: anchor)
+        }
+        focusLayer.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.24).cgColor
+        layoutFocusLayer()
+        focusLayer.removeAnimation(forKey: "focusPulse")
+        if active {
+            if reduceMotion {
+                focusLayer.opacity = 0.85
+            } else {
+                focusLayer.opacity = 0.9
+                let pulse = CABasicAnimation(keyPath: "opacity")
+                pulse.fromValue = 0.35
+                pulse.toValue = 0.95
+                pulse.duration = 0.5
+                pulse.autoreverses = true
+                pulse.repeatCount = .infinity
+                focusLayer.add(pulse, forKey: "focusPulse")
+            }
+        } else {
+            focusLayer.opacity = 0
+        }
+    }
+
+    func flashFocusError(reduceMotion: Bool) {
+        ensureHighlightAtIndexZero()
+        if focusLayer.superlayer == nil {
+            let anchor = blockedBar.superlayer != nil ? blockedBar : highlight
+            layer?.insertSublayer(focusLayer, above: anchor)
+        }
+        focusLayer.removeAnimation(forKey: "focusPulse")
+        focusLayer.backgroundColor = NSColor.systemRed.withAlphaComponent(0.28).cgColor
+        layoutFocusLayer()
+        if reduceMotion {
+            focusLayer.opacity = 0
+            return
+        }
+        let flash = CAKeyframeAnimation(keyPath: "opacity")
+        flash.values = [0.0, 1.0, 0.0]
+        flash.keyTimes = [0, 0.2, 1]
+        flash.duration = 0.45
+        focusLayer.opacity = 0
+        focusLayer.add(flash, forKey: "focusError")
+    }
+
+    private func layoutFocusLayer() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        focusLayer.frame = bounds.insetBy(dx: -6, dy: -2)
+        CATransaction.commit()
     }
 }
 
@@ -359,12 +757,14 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     private let panel: NSPanel
     private let scroll = NSScrollView()
+    private let scrollOverflow = ScrollOverflowView()
     private let stack = NSStackView()
     private let stateFile: URL
     private var state: PanelState
     private var rendered: [SectionView]?
     private var sectionCards: [String: NSStackView] = [:]
     private var rowViews: [String: [AgentKey: ClickableRow]] = [:]
+    private var focusingKey: AgentKey?
     private let dog = DogView(frame: NSRect(x: 0, y: 0, width: DogView.side, height: DogView.side))
     private var compactBadge: NSStackView?
     private weak var compactBadgeSpinner: CAShapeLayer?
@@ -379,9 +779,11 @@ final class PanelController: NSObject, NSWindowDelegate {
     private var idleHidden = false
     private var stairsTimer: Timer?
     private var hoverMonitors: [Any] = []
+    private var dragEndMonitors: [Any] = []
     private var compact: Bool { state.showsCompact(hovered: hover.expanded) }
     private var mood: MascotMood?
     private var listHovered = false
+    private var isDraggingDog = false
     private var hoverFrame: MascotFrame? {
         mood.flatMap { MascotAnimation.hoverFrame(for: $0, pointerInside: listHovered) }
     }
@@ -391,6 +793,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     private var workActivity = MascotActivity.allCases.randomElement()!
     private var pairAnimation = MascotPairAnimation()
     private var pairEntryGate = PairEntryGate()
+    private var petCombo = PetComboTracker()
     private var flipStartedAt: TimeInterval?
     private var reactionTimer: Timer?
     private var reaction: (kind: MascotReaction, startedAt: TimeInterval, cueOnly: Bool)?
@@ -402,8 +805,12 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     private var adjustingFrame = false
     private var contentWidth: CGFloat = PanelController.width
-    /// Called on the main thread when the user clicks an agent row.
+    /// Called on the main thread when the user clicks an agent row or quick-jump target.
     var onSelect: ((RowView) -> Void)?
+    /// Builds a right-click context menu for the mascot, compact badge, and panel.
+    var contextMenuProvider: (() -> NSMenu)?
+    /// Notifies the host app when panel preferences change (e.g. auto-direction quadrant switch).
+    var onStateChange: (() -> Void)?
 
     init(stateFile: URL) {
         self.stateFile = stateFile
@@ -418,6 +825,9 @@ final class PanelController: NSObject, NSWindowDelegate {
         NotificationCenter.default.addObserver(self, selector: #selector(screensChanged),
                                                name: NSApplication.didChangeScreenParametersNotification,
                                                object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(scrollBoundsChanged),
+                                               name: NSView.boundsDidChangeNotification,
+                                               object: scroll.contentView)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(accessibilityDisplayChanged),
                                                           name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
                                                           object: nil)
@@ -435,31 +845,69 @@ final class PanelController: NSObject, NSWindowDelegate {
         celebrationTimer?.invalidate()
         confetti.dismiss()
         hoverMonitors.forEach { NSEvent.removeMonitor($0) }
+        dragEndMonitors.forEach { NSEvent.removeMonitor($0) }
     }
 
     /// User preference, independent of automatic hiding when no cards are available.
     var isVisibilityEnabled: Bool { state.visible }
 
     var isAutoHideEnabled: Bool { state.autoHide }
+    var isAutoDirectionEnabled: Bool { state.autoDirection }
     var isConfettiOnCompleteEnabled: Bool { state.confettiOnComplete }
     var celebrationEffect: CelebrationSelection { state.celebrationEffect }
     var direction: PanelDirection { state.direction }
 
     func setDirection(_ direction: PanelDirection) {
-        guard direction != state.direction, let screen = currentScreen else { return }
-        let dog = PanelGeometry.anchoredFrame(size: restingSize(in: screen.visibleFrame),
-                                             of: panel.frame, direction: state.direction)
+        let modeChanged = state.autoDirection
+        state.autoDirection = false
+        guard direction != state.direction else {
+            if modeChanged {
+                saveState()
+                onStateChange?()
+            }
+            return
+        }
+        guard let screen = currentScreen else { return }
+        applyDirection(direction, in: screen, save: true)
+    }
+
+    func setAutoDirection(_ enabled: Bool) {
+        guard enabled != state.autoDirection else { return }
+        state.autoDirection = enabled
+        if enabled, let screen = currentScreen {
+            _ = applyAutoDirectionIfNeeded(in: screen)
+        }
+        saveState()
+        onStateChange?()
+    }
+
+    private func applyDirection(_ direction: PanelDirection, in screen: NSScreen, save: Bool) {
+        let dogRect = PanelGeometry.anchoredFrame(size: restingSize(in: screen.visibleFrame),
+                                                  of: panel.frame, direction: state.direction)
         state.direction = direction
         adjustingFrame = true
-        panel.setFrame(PanelGeometry.anchoredFrame(size: panel.frame.size, of: dog, direction: direction), display: false)
+        panel.setFrame(PanelGeometry.anchoredFrame(size: panel.frame.size, of: dogRect, direction: direction), display: false)
         adjustingFrame = false
         rebuildContent()
         recordPosition()
-        saveState()
+        if save { saveState() }
+        onStateChange?()
     }
+
+    @discardableResult
+    private func applyAutoDirectionIfNeeded(in screen: NSScreen) -> Bool {
+        guard state.autoDirection else { return false }
+        let dogRect = PanelGeometry.anchoredFrame(size: restingSize(in: screen.visibleFrame),
+                                                  of: panel.frame, direction: state.direction)
+        let next = PanelGeometry.automaticDirection(for: dogRect, in: screen.visibleFrame)
+        guard next != state.direction else { return false }
+        applyDirection(next, in: screen, save: false)
+        return true
+    }
+
     var dogScalePercent: Int { state.dogScalePercent }
 
-    func setDogScalePercent(_ percent: Int) {
+    func setDogScalePercent(_ percent: Int, save: Bool = true) {
         guard PanelState.dogScalePercentRange.contains(percent), percent != state.dogScalePercent else { return }
         state.dogScalePercent = percent
         if let screen = currentScreen {
@@ -467,16 +915,40 @@ final class PanelController: NSObject, NSWindowDelegate {
             resize(to: screen)
             recordPosition()
         }
-        saveState()
+        if save { saveState() }
     }
 
     var badgeOpacityPercent: Int { state.badgeOpacityPercent }
 
-    func setBadgeOpacityPercent(_ percent: Int) {
+    func setBadgeOpacityPercent(_ percent: Int, save: Bool = true) {
         guard PanelState.badgeOpacityPercentRange.contains(percent), percent != state.badgeOpacityPercent else { return }
         state.badgeOpacityPercent = percent
         updateCompactBadgeBackground()
-        saveState()
+        if save { saveState() }
+    }
+
+    func setFocusing(_ key: AgentKey?) {
+        guard key != focusingKey else { return }
+        let previous = focusingKey
+        focusingKey = key
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if let previous {
+            for rows in rowViews.values {
+                rows[previous]?.setFocusing(false, reduceMotion: reduceMotion)
+            }
+        }
+        if let key {
+            for rows in rowViews.values {
+                rows[key]?.setFocusing(true, reduceMotion: reduceMotion)
+            }
+        }
+    }
+
+    func flashFocusFailure(for key: AgentKey) {
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        for rows in rowViews.values {
+            rows[key]?.flashFocusError(reduceMotion: reduceMotion)
+        }
     }
 
     func setAutoHide(_ enabled: Bool) {
@@ -532,6 +1004,15 @@ final class PanelController: NSObject, NSWindowDelegate {
         !compact && scroll.bounds.contains(scroll.convert(pointInWindow, from: nil))
     }
 
+    /// Excludes the compact auto-hide badge from triggering expansion so its status pills stay clickable.
+    func shouldExpandForHover(at pointInWindow: NSPoint) -> Bool {
+        guard compact else { return true }
+        if let badge = compactBadge, badge.bounds.contains(badge.convert(pointInWindow, from: nil)) {
+            return false
+        }
+        return true
+    }
+
     private var pointerOverExpandedList: Bool {
         pointerInsidePanel && expandedListContains(panel.convertPoint(fromScreen: NSEvent.mouseLocation))
     }
@@ -543,14 +1024,24 @@ final class PanelController: NSObject, NSWindowDelegate {
     private func updateHover() {
         defer { updateListHover() }
         guard state.autoHide, panel.isVisible else { return }
-        let inside = panel.frame.contains(NSEvent.mouseLocation)
-            || (hover.expanded && NSEvent.pressedMouseButtons != 0)
+        let mouse = NSEvent.mouseLocation
+        let inPanel = panel.frame.contains(mouse)
+        let inside: Bool
+        if hover.expanded {
+            inside = inPanel || NSEvent.pressedMouseButtons != 0
+        } else {
+            inside = inPanel && shouldExpandForHover(at: panel.convertPoint(fromScreen: mouse))
+        }
         if inside {
             hoverTimer?.invalidate()
             hoverTimer = nil
         }
+        let wasExpanded = hover.expanded
         if hover.update(inside: inside, now: ProcessInfo.processInfo.systemUptime) {
             rebuildContent()
+            if !wasExpanded && hover.expanded {
+                animateAutoHideExpand()
+            }
             recordPosition()
             saveState()
         }
@@ -625,10 +1116,34 @@ final class PanelController: NSObject, NSWindowDelegate {
     }
 
     @objc private func accessibilityDisplayChanged() {
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { confetti.dismiss() }
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        if reduceMotion {
+            confetti.dismiss()
+            dog.clearParticles()
+            scroll.layer?.removeAnimation(forKey: "expandReveal")
+        }
+        scrollOverflow.setReduceTransparency(reduceTransparency)
+        updateCardBackdrops(reduceTransparency: reduceTransparency)
         updateCompactBadgeBackground()
+        refreshFocusingStyle(reduceMotion: reduceMotion)
         updateDogMood()
         updateVisibility()
+    }
+
+    private func updateCardBackdrops(reduceTransparency: Bool) {
+        for view in stack.arrangedSubviews {
+            for subview in view.subviews {
+                (subview as? CardBackdropView)?.setReduceTransparency(reduceTransparency)
+            }
+        }
+    }
+
+    private func refreshFocusingStyle(reduceMotion: Bool) {
+        guard let focusingKey else { return }
+        for rows in rowViews.values {
+            rows[focusingKey]?.setFocusing(true, reduceMotion: reduceMotion)
+        }
     }
 
     private func rebuildContent() {
@@ -693,6 +1208,10 @@ final class PanelController: NSObject, NSWindowDelegate {
         } else {
             reactionTimer?.invalidate()
             reaction = nil
+            petCombo.reset()
+            dog.clearParticles()
+            clearDragEndMonitors()
+            isDraggingDog = false
             panel.orderOut(nil)
         }
         updateHoverMonitoring()
@@ -732,8 +1251,13 @@ final class PanelController: NSObject, NSWindowDelegate {
         dog.setAccessibilityElement(true)
         dog.setAccessibilityRole(.button)
         dog.setAccessibilityLabel("Pet status dog")
-        dog.toolTip = "Click to pet; drag to move the overlay."
-        dog.onPet = { [weak self] in self?.react(.pet) }
+        dog.toolTip = "Click to pet; right-click for options; drag to move."
+        dog.onPet = { [weak self] in self?.petDog() }
+        dog.onPrimaryClick = { [weak self] clickCount, modifiers in
+            self?.handleDogClick(clickCount: clickCount, modifiers: modifiers)
+        }
+        dog.onDragBegin = { [weak self] in self?.handleDogDragBegin() }
+        dog.onContextMenu = { [weak self] in self?.contextMenuProvider?() }
         panel.acceptsMouseMovedEvents = true
         dog.translatesAutoresizingMaskIntoConstraints = false
         dogWidthConstraint = dog.widthAnchor.constraint(equalToConstant: mascotSide)
@@ -754,16 +1278,26 @@ final class PanelController: NSObject, NSWindowDelegate {
 
         let background = HoverTrackingView()
         background.onHoverChange = { [weak self] in self?.updateHover() }
-        background.onHoverMove = { [weak self] in self?.updateListHover() }
+        background.onHoverMove = { [weak self] in
+            guard let self else { return }
+            if self.state.autoHide && self.compact { self.updateHover() }
+            self.updateListHover()
+        }
+        background.onContextMenu = { [weak self] in self?.contextMenuProvider?() }
         panel.contentView = background
 
+        scroll.wantsLayer = true
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
+        scroll.contentView.postsBoundsChangedNotifications = true
         scroll.translatesAutoresizingMaskIntoConstraints = false
         background.addSubview(scroll)
         scrollBottom = scroll.bottomAnchor.constraint(equalTo: background.bottomAnchor)
         scrollTop = scroll.topAnchor.constraint(equalTo: background.topAnchor)
+
+        scrollOverflow.translatesAutoresizingMaskIntoConstraints = false
+        background.addSubview(scrollOverflow)
 
         let document = FlippedView()
         document.translatesAutoresizingMaskIntoConstraints = false
@@ -779,6 +1313,10 @@ final class PanelController: NSObject, NSWindowDelegate {
             scroll.trailingAnchor.constraint(equalTo: background.trailingAnchor),
             scrollTop,
             scrollBottom,
+            scrollOverflow.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
+            scrollOverflow.trailingAnchor.constraint(equalTo: scroll.trailingAnchor),
+            scrollOverflow.topAnchor.constraint(equalTo: scroll.topAnchor),
+            scrollOverflow.bottomAnchor.constraint(equalTo: scroll.bottomAnchor),
             document.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
             document.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
             document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
@@ -787,6 +1325,39 @@ final class PanelController: NSObject, NSWindowDelegate {
             stack.topAnchor.constraint(equalTo: document.topAnchor),
             stack.bottomAnchor.constraint(equalTo: document.bottomAnchor),
         ])
+    }
+
+    @objc private func scrollBoundsChanged() {
+        updateScrollOverflow()
+    }
+
+    private func updateScrollOverflow() {
+        guard !compact, let document = scroll.documentView else {
+            scrollOverflow.update(showTop: false, showBottom: false)
+            return
+        }
+        let docHeight = document.bounds.height
+        let clip = scroll.contentView.bounds
+        let showTop = clip.minY > 2
+        let showBottom = docHeight - clip.maxY > 2
+        scrollOverflow.update(showTop: showTop, showBottom: showBottom)
+    }
+
+    private func animateAutoHideExpand() {
+        guard panel.isVisible, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+              let layer = scroll.layer else { return }
+        layer.removeAnimation(forKey: "expandReveal")
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0.0
+        fade.toValue = 1.0
+        let slide = CABasicAnimation(keyPath: "transform.translation.y")
+        slide.fromValue = state.direction.extendsUp ? -6.0 : 6.0
+        slide.toValue = 0.0
+        let group = CAAnimationGroup()
+        group.animations = [fade, slide]
+        group.duration = 0.16
+        group.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        layer.add(group, forKey: "expandReveal")
     }
 
     // MARK: Content
@@ -841,6 +1412,99 @@ final class PanelController: NSObject, NSWindowDelegate {
     }
 
     func herdrDidReturn() { react(mood == .blocked ? .blockedHint : .greeting) }
+
+    private func handleDogClick(clickCount: Int, modifiers: NSEvent.ModifierFlags) {
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if mood == .blocked {
+            if let row = SectionView.priorityRow(in: rendered ?? [], matching: .blocked) {
+                dog.emitPulseCue(color: .systemYellow, reduceMotion: reduceMotion)
+                onSelect?(row)
+            }
+            return
+        }
+        if mood == .waitingForRead, clickCount >= 2 || modifiers.contains(.command) {
+            if let row = SectionView.priorityRow(in: rendered ?? [], matching: .done) {
+                dog.emitPulseCue(color: .systemBlue, reduceMotion: reduceMotion)
+                onSelect?(row)
+                return
+            }
+        }
+        petDog()
+    }
+
+    private func petDog() {
+        guard panel.isVisible, dog.stairs == nil, let mood else { return }
+        guard !pointerOverExpandedList,
+              MascotReaction.pet.frame(for: mood, elapsed: 0, reduceMotion: true) != nil else { return }
+        let uptime = ProcessInfo.processInfo.systemUptime
+        let combo = petCombo.registerPet(at: uptime)
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let pairVisible = pairAnimation.needsTicks || mood == .pairWorking || pairEntryGate.pending
+        if combo.triggerTrick && !pairVisible && !reduceMotion,
+           MascotAnimation.flipFrame(for: mood, elapsed: 0, reduceMotion: false) != nil {
+            reaction = nil
+            reactionTimer?.invalidate()
+            flipStartedAt = uptime
+            dog.emitHearts(count: 3, celebration: true, reduceMotion: false)
+            updateDogMood()
+            return
+        }
+        react(.pet)
+        dog.emitHearts(count: combo.streak, celebration: false, reduceMotion: reduceMotion)
+    }
+
+    @objc private func handleDogDragBegin() {
+        isDraggingDog = true
+        showDogFrame()
+        installDragEndMonitors()
+    }
+
+    private func installDragEndMonitors() {
+        clearDragEndMonitors()
+        let mask: NSEvent.EventTypeMask = [.leftMouseUp]
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] _ in
+            DispatchQueue.main.async { self?.handleDogDragEnd() }
+        }) {
+            dragEndMonitors.append(global)
+        }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] event in
+            DispatchQueue.main.async { self?.handleDogDragEnd() }
+            return event
+        }) {
+            dragEndMonitors.append(local)
+        }
+    }
+
+    private func clearDragEndMonitors() {
+        dragEndMonitors.forEach { NSEvent.removeMonitor($0) }
+        dragEndMonitors.removeAll()
+    }
+
+    @objc private func handleDogDragEnd() {
+        guard isDraggingDog else { return }
+        clearDragEndMonitors()
+        isDraggingDog = false
+        if let screen = currentScreen {
+            if updateMascotSize(for: screen.visibleFrame) { rebuildContent() }
+            _ = applyAutoDirectionIfNeeded(in: screen)
+            let visible = screen.visibleFrame
+            let mascotRect = PanelGeometry.anchoredFrame(size: restingSize(in: visible),
+                                                         of: panel.frame, direction: state.direction)
+            let snappedMascot = PanelGeometry.snap(mascotRect, to: visible, margin: Self.margin)
+            let targetPanel = PanelGeometry.anchoredFrame(size: panel.frame.size, of: snappedMascot, direction: state.direction)
+            adjustingFrame = true
+            panel.setFrame(clamped(targetPanel, to: screen), display: true)
+            adjustingFrame = false
+            recordPosition()
+            saveState()
+        }
+        updateDogMood()
+    }
+
+    private func jumpToStatus(_ status: DisplayStatus) {
+        guard let row = SectionView.priorityRow(in: rendered ?? [], matching: status) else { return }
+        onSelect?(row)
+    }
 
     private func react(_ kind: MascotReaction) {
         guard panel.isVisible, dog.stairs == nil, let mood else { return }
@@ -901,6 +1565,7 @@ final class PanelController: NSObject, NSWindowDelegate {
             lastTickAt = uptime
             if mood == .working { workActivity = MascotActivity.allCases.randomElement()! }
             dog.setAccessibilityValue(mood == .waitingForRead ? "Unread result" : String(describing: mood))
+            updateDogTooltip(for: mood)
         }
         if mood == .blocked || mood == .unavailable {
             pairAnimation.interrupt()
@@ -986,6 +1651,11 @@ final class PanelController: NSObject, NSWindowDelegate {
             return
         }
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if isDraggingDog, let dragFrame = MascotAnimation.dragFrame(for: mood, reduceMotion: reduceMotion) {
+            dog.listCue = nil
+            dog.show(dragFrame, lift: 0, sleepPhases: [])
+            return
+        }
         let pairFrame = pairAnimation.frame(reduceMotion: reduceMotion)
         var listCue: String?
         defer { dog.listCue = listCue }
@@ -995,7 +1665,7 @@ final class PanelController: NSObject, NSWindowDelegate {
                 if reaction.kind == .blockedHint && mood == .blocked {
                     listCue = state.direction.extendsUp ? "↑" : "↓"
                 } else if (reaction.cueOnly || pairFrame != nil) && mood != .celebrating {
-                    if reaction.kind == .pet { listCue = "♥" }
+                    if reaction.kind == .pet && reduceMotion { listCue = "♥" }
                 }
             }
             let pairVisible = reaction.cueOnly || pairFrame != nil
@@ -1021,6 +1691,20 @@ final class PanelController: NSObject, NSWindowDelegate {
         dog.show(baseFrame,
                  lift: CGFloat(MascotAnimation.lift(for: mood, elapsed: moodElapsed, reduceMotion: reduceMotion)),
                  sleepPhases: mood == .sleeping ? MascotAnimation.sleepPhases(elapsed: moodElapsed, reduceMotion: reduceMotion) : [])
+    }
+
+    private func updateDogTooltip(for mood: MascotMood) {
+        switch mood {
+        case .blocked:
+            dog.toolTip = "Click to open blocked agent; right-click for options; drag to move."
+            dog.setAccessibilityLabel("Open blocked agent")
+        case .waitingForRead:
+            dog.toolTip = "Click to pet; double-click to open unread result; right-click for options; drag to move."
+            dog.setAccessibilityLabel("Pet status dog or double-click to open unread result")
+        default:
+            dog.toolTip = "Click to pet; right-click for options; drag to move."
+            dog.setAccessibilityLabel("Pet status dog")
+        }
     }
 
     private func toggleButton() -> NSButton {
@@ -1056,7 +1740,8 @@ final class PanelController: NSObject, NSWindowDelegate {
         }
         let card = makeCard(fillWidth: false, speechTail: true)
         let counters = countView(counts, order: [.working, .blocked, .done],
-                                 emptyText: "No active agents")
+                                 emptyText: "No active agents",
+                                 onStatusClick: { [weak self] status in self?.jumpToStatus(status) })
         // Measure before attaching to the old panel width; stack fitting sizes can retain that width.
         let counterWidth = counters.fittingSize.width
         let button = toggleButton()
@@ -1081,8 +1766,10 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     private func addCompactBadge(_ counts: [DisplayStatus: Int]?, unavailable: [String]) {
         guard let root = panel.contentView else { return }
-        let counters = countView(counts, order: [.working, .blocked, .done], badgeStyle: true)
-        let badge = NSStackView(views: [counters])
+        let counters = countView(counts, order: [.working, .blocked, .done], badgeStyle: true,
+                                 onStatusClick: { [weak self] status in self?.jumpToStatus(status) })
+        let badge = CompactBadgeView(views: [counters])
+        badge.onContextMenu = { [weak self] in self?.contextMenuProvider?() }
         let horizontalInset: CGFloat = 11.25
         let width = ceil(counters.fittingSize.width + 2 * horizontalInset)
         let height: CGFloat = 32.5
@@ -1148,6 +1835,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         if layoutChanged { resize() }
         scroll.contentView.scroll(to: origin)
         scroll.reflectScrolledClipView(scroll.contentView)
+        updateScrollOverflow()
         updateVisibility()
     }
     private func addSection(_ section: SectionView, previous: SectionView? = nil) {
@@ -1226,7 +1914,8 @@ final class PanelController: NSObject, NSWindowDelegate {
     /// Counters as colored icons with numbers; words only in the tooltip.
     private func countView(_ counts: [DisplayStatus: Int]?,
                            order: [DisplayStatus] = [.working, .blocked, .done, .idle, .unknown],
-                           emptyText: String = "no agents", badgeStyle: Bool = false) -> NSView {
+                           emptyText: String = "no agents", badgeStyle: Bool = false,
+                           onStatusClick: ((DisplayStatus) -> Void)? = nil) -> NSView {
         guard let counts else { return label("—", size: badgeStyle ? 15 : 13, secondary: true) }
         var views: [NSView] = []
         var summary: [String] = []
@@ -1240,7 +1929,16 @@ final class PanelController: NSObject, NSWindowDelegate {
             let icon: NSView = badgeStyle && status == .working
                 ? workingBadgeSpinner(color: color)
                 : statusIcon(status, size: badgeStyle ? 11.25 : 12, color: color)
-            let pair = NSStackView(views: [icon, number])
+            let pair: NSStackView
+            if let onStatusClick {
+                let pill = ClickableStatusPill(views: [icon, number])
+                pill.onClick = { onStatusClick(status) }
+                pill.onContextMenu = { [weak self] in self?.contextMenuProvider?() }
+                pill.toolTip = "\(count) \(statusName(status)) — click to open."
+                pair = pill
+            } else {
+                pair = NSStackView(views: [icon, number])
+            }
             pair.alignment = .centerY
             pair.spacing = badgeStyle ? 5 : 3
             views.append(pair)
@@ -1258,13 +1956,22 @@ final class PanelController: NSObject, NSWindowDelegate {
         let name = label(row.label, size: 14, bold: true, secondary: stale)
         let place = label(row.place ?? "—", size: 14, secondary: true)
         place.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let line = NSStackView(views: [icon, name, place, NSView()])
+        let duration = label(row.statusDuration ?? "", size: 11, secondary: true)
+        duration.textColor = (row.urgentDuration && !stale) ? .systemYellow : .secondaryLabelColor
+        duration.isHidden = row.statusDuration == nil
+        duration.setContentHuggingPriority(.required, for: .horizontal)
+        duration.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let line = NSStackView(views: [icon, name, place, NSView(), duration])
         line.orientation = .horizontal
         line.alignment = .centerY
         line.spacing = 6
         let details = ClickableRow(views: [line])
-        details.toolTip = "\(row.label) · \(row.place ?? "—") — \(statusName(row.status)). Click to open."
+        details.toolTip = rowToolTip(row)
         details.onClick = { [weak self] in self?.onSelect?(row) }
+        details.onContextMenu = { [weak self] in self?.contextMenuProvider?() }
+        details.setBlockedAccent(row.status == .blocked && !stale)
+        details.setFocusing(row.key == focusingKey,
+                            reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
         details.orientation = .vertical
         details.alignment = .leading
         details.spacing = 2
@@ -1273,6 +1980,11 @@ final class PanelController: NSObject, NSWindowDelegate {
             addActivity(activity, to: details)
         }
         return details
+    }
+
+    private func rowToolTip(_ row: RowView) -> String {
+        let age = row.statusDuration.map { " (\($0))" } ?? ""
+        return "\(row.label) · \(row.place ?? "—") — \(statusName(row.status))\(age). Click to open."
     }
 
     private func rowDetail(_ row: RowView) -> String? {
@@ -1295,15 +2007,22 @@ final class PanelController: NSObject, NSWindowDelegate {
         let icon = line.arrangedSubviews[0] as! NSImageView
         let name = line.arrangedSubviews[1] as! NSTextField
         let place = line.arrangedSubviews[2] as! NSTextField
+        let duration = line.arrangedSubviews[4] as! NSTextField
         if previous?.status != row.status { icon.image = statusImage(row.status, size: 14) }
         if previousStale != stale || previous?.status != row.status {
             icon.contentTintColor = stale ? .secondaryLabelColor : statusColor(row.status)
+            details.setBlockedAccent(row.status == .blocked && !stale)
         }
         if previous?.label != row.label { name.stringValue = row.label }
         if previousStale != stale { name.textColor = stale ? .secondaryLabelColor : .labelColor }
         if previous?.place != row.place { place.stringValue = row.place ?? "—" }
-        if previous?.label != row.label || previous?.place != row.place || previous?.status != row.status {
-            details.toolTip = "\(row.label) · \(row.place ?? "—") — \(statusName(row.status)). Click to open."
+        let nextDuration = row.statusDuration ?? ""
+        if duration.stringValue != nextDuration { duration.stringValue = nextDuration }
+        duration.isHidden = row.statusDuration == nil
+        duration.textColor = (row.urgentDuration && !stale) ? .systemYellow : .secondaryLabelColor
+        if previous?.label != row.label || previous?.place != row.place || previous?.status != row.status
+            || previous?.statusDuration != row.statusDuration {
+            details.toolTip = rowToolTip(row)
         }
         let activity = rowDetail(row)
         if details.arrangedSubviews.count > 1 {
@@ -1433,6 +2152,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         let frame = PanelGeometry.anchoredFrame(size: NSSize(width: contentWidth, height: max(height, 40)),
                                                 of: panel.frame, direction: state.direction)
         panel.setFrame(clamped(frame, to: screen), display: true)
+        updateScrollOverflow()
         if panel.isVisible { DispatchQueue.main.async { [weak self] in self?.updateHover() } }
     }
 
@@ -1496,8 +2216,11 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     func windowDidMove(_ notification: Notification) {
         defer { updateListHover() }
-        guard !adjustingFrame else { return }
-        if let screen = currentScreen, updateMascotSize(for: screen.visibleFrame) { rebuildContent() }
+        guard !adjustingFrame, !isDraggingDog else { return }
+        if let screen = currentScreen {
+            if updateMascotSize(for: screen.visibleFrame) { rebuildContent() }
+            _ = applyAutoDirectionIfNeeded(in: screen)
+        }
         resize()
         recordPosition()
         saveState()

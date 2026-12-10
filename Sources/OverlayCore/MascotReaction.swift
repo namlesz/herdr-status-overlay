@@ -60,3 +60,49 @@ public struct HerdrPresence {
         return departed.map { now - $0 >= 60 } ?? false
     }
 }
+
+/// Outcome of registering a single pet click on the mascot.
+public struct PetComboResult: Equatable {
+    public let streak: Int
+    public let triggerTrick: Bool
+
+    public init(streak: Int, triggerTrick: Bool) {
+        self.streak = streak
+        self.triggerTrick = triggerTrick
+    }
+}
+
+/// Counts rapid pets inside a short window to escalate heart cues and trigger a happy flip trick.
+public struct PetComboTracker: Equatable {
+    public static let window: Double = 2.2
+    public static let trickThreshold = 3
+    public static let trickCooldown: Double = 4.0
+
+    private var streak = 0
+    private var lastPetAt: Double?
+    private var lastTrickAt: Double?
+
+    public init() {}
+
+    public mutating func registerPet(at now: Double) -> PetComboResult {
+        guard now.isFinite else { return PetComboResult(streak: 1, triggerTrick: false) }
+        if let last = lastPetAt, now >= last, now - last <= Self.window {
+            streak += 1
+        } else {
+            streak = 1
+        }
+        lastPetAt = now
+        let offCooldown = lastTrickAt.map { now >= $0 && now - $0 >= Self.trickCooldown } ?? true
+        if streak >= Self.trickThreshold && offCooldown {
+            lastTrickAt = now
+            streak = 0
+            return PetComboResult(streak: Self.trickThreshold, triggerTrick: true)
+        }
+        return PetComboResult(streak: min(streak, Self.trickThreshold), triggerTrick: false)
+    }
+
+    public mutating func reset() {
+        streak = 0
+        lastPetAt = nil
+    }
+}

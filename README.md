@@ -31,7 +31,7 @@ Hover over the expanded list and the dog points to it while a small marker pulse
 
 After at least a minute away from Herdr, the dog greets you on return if the overlay is visible; if an agent is blocked, it points toward the list without hiding the STOP sign. During a pair scene, petting shows a small heart cue instead of replacing both dogs.
 
-When no agents are working or blocked, the dog holds a blue ball while Herdr reports any unread result. The overlay uses pointer events inside its own panel and whether Herdr is frontmost. It does not read the screen or keyboard. With Reduce Motion on, reactions use still poses.
+When no agents are working or blocked, the dog holds a blue ball while Herdr reports any unread result; double-click (or Command-click) the dog to open that unread agent directly. Clicking the dog while STOP is shown, or clicking a status counter pill in the compact badge, jumps straight to the matching agent. Three rapid pets trigger a happy somersault with floating hearts, and right-clicking the dog or badge opens the same controls as the menu bar icon (including live sliders and `Auto` corner-following panel position). The overlay uses pointer events inside its own panel and whether Herdr is frontmost. It does not read the screen or keyboard. With Reduce Motion on, reactions use still poses.
 
 ## Local checks and art
 

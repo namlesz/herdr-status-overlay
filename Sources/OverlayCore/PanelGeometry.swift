@@ -36,4 +36,41 @@ public enum PanelGeometry {
                                           height: min(frame.height, footprint.height)),
                              of: footprint, direction: direction)
     }
+
+    /// Selects the expansion direction pointing inward from the mascot's screen quadrant.
+    public static func automaticDirection(for mascotFrame: CGRect, in visible: CGRect) -> PanelDirection {
+        let extendsLeft = mascotFrame.midX >= visible.midX
+        let extendsUp = mascotFrame.midY <= visible.midY
+        switch (extendsLeft, extendsUp) {
+        case (true, true): return .topLeft
+        case (false, true): return .topRight
+        case (true, false): return .bottomLeft
+        case (false, false): return .bottomRight
+        }
+    }
+
+    /// Gently snaps a finished drag to the screen margin when released close to an edge.
+    public static func snap(_ frame: CGRect, to visible: CGRect,
+                            margin: CGFloat = 16, threshold: CGFloat = 18) -> CGRect {
+        var result = frame
+        if visible.width >= frame.width + 2 * margin {
+            let leftTarget = visible.minX + margin
+            let rightTarget = visible.maxX - margin - frame.width
+            if abs(frame.minX - leftTarget) <= threshold {
+                result.origin.x = leftTarget
+            } else if abs(frame.minX - rightTarget) <= threshold {
+                result.origin.x = rightTarget
+            }
+        }
+        if visible.height >= frame.height + 2 * margin {
+            let bottomTarget = visible.minY + margin
+            let topTarget = visible.maxY - margin - frame.height
+            if abs(frame.minY - bottomTarget) <= threshold {
+                result.origin.y = bottomTarget
+            } else if abs(frame.minY - topTarget) <= threshold {
+                result.origin.y = topTarget
+            }
+        }
+        return clamp(result, to: visible)
+    }
 }

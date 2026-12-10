@@ -1145,6 +1145,123 @@ do {
                   "pixel motes fall back safely when no mascot origin is supplied")
         }
     }
+
+    // RowDuration formatting and Store status-age tracking
+    check(RowDuration.label(elapsed: seconds(9), status: .working) == nil, "durations under 10s stay hidden")
+    check(RowDuration.label(elapsed: seconds(10), status: .working) == "10s", "10s bucket formats cleanly")
+    check(RowDuration.label(elapsed: seconds(29), status: .blocked) == "20s", "sub-minute durations bucket in 10s steps")
+    check(RowDuration.label(elapsed: seconds(60), status: .done) == "1m", "60s transitions to minute display")
+    check(RowDuration.label(elapsed: seconds(3599), status: .working) == "59m", "sub-hour stays in minutes")
+    check(RowDuration.label(elapsed: seconds(3600), status: .blocked) == "1h", "hour formatting starts at 3600s")
+    check(RowDuration.label(elapsed: seconds(120), status: .idle) == nil
+          && RowDuration.label(elapsed: seconds(120), status: .unknown) == nil,
+          "idle and unknown rows omit duration badges")
+    check(!RowDuration.isUrgent(elapsed: seconds(59), status: .blocked)
+          && RowDuration.isUrgent(elapsed: seconds(60), status: .blocked)
+          && !RowDuration.isUrgent(elapsed: seconds(600), status: .working),
+          "only blocked rows waiting at least one minute are marked urgent")
+
+    var ageStore = Store(sources: [.local])
+    let t0 = seconds(10)
+    ageStore.succeed("local", generation: ageStore.begin("local"), agents: parse([
+        agent("b1", "blocked"),
+        agent("w1", "working"),
+        agent("d1", "done"),
+    ]), now: t0)
+    let v0 = ageStore.view(now: t0)
+    check(v0[0].rows.allSatisfy { $0.statusDuration == nil && !$0.urgentDuration },
+          "freshly observed agents start without a duration label")
+    check(SectionView.priorityRow(in: v0)?.key.paneID == "b1",
+          "priorityRow picks blocked ahead of done and working")
+    check(SectionView.priorityRow(in: v0, matching: .done)?.key.paneID == "d1"
+          && SectionView.priorityRow(in: v0, matching: .working)?.key.paneID == "w1",
+          "priorityRow filters by requested status")
+
+    // Refresh with same status preserves elapsed age; status change resets it.
+    ageStore.succeed("local", generation: ageStore.begin("local"), agents: parse([
+        agent("b1", "blocked"),
+        agent("w1", "done"),
+    ]), now: t0 + seconds(35))
+    let vLater = ageStore.view(now: t0 + seconds(75))
+    let bRow = vLater[0].rows.first { $0.key.paneID == "b1" }
+    let wRow = vLater[0].rows.first { $0.key.paneID == "w1" }
+    check(bRow?.statusDuration == "1m" && bRow?.urgentDuration == true,
+          "unchanged blocked status keeps original start time and becomes urgent after 60s")
+    check(wRow?.statusDuration == "40s" && wRow?.urgentDuration == false,
+          "status transition resets the row's elapsed timer")
+    let vStale = ageStore.view(now: t0 + seconds(100))
+    check(vStale[0].stale && vStale[0].rows.allSatisfy { $0.statusDuration == nil && !$0.urgentDuration }
+          && SectionView.priorityRow(in: vStale) == nil,
+          "stale sections hide live durations and do not serve quick-jump targets")
+    // Same-status reconnect after a stale gap resets elapsed age instead of counting unobserved downtime.
+    ageStore.succeed("local", generation: ageStore.begin("local"), agents: parse([
+        agent("b1", "blocked"),
+    ]), now: t0 + seconds(105))
+    let vRecovered = ageStore.view(now: t0 + seconds(105))
+    check(vRecovered[0].rows.first?.statusDuration == nil && vRecovered[0].rows.first?.urgentDuration == false,
+          "stale recovery rebaselines status age even when status matches pre-stale state")
+    ageStore.wake()
+    ageStore.succeed("local", generation: ageStore.begin("local"), agents: parse([
+        agent("b1", "blocked"),
+    ]), now: t0 + seconds(200))
+    let vAfterWake = ageStore.view(now: t0 + seconds(200))
+    check(vAfterWake[0].rows.first?.statusDuration == nil && vAfterWake[0].rows.first?.urgentDuration == false,
+          "wake invalidation rebaselines status age instead of counting sleep duration")
+
+    // Auto-direction quadrant selection & gentle edge snapping
+    let screenVis = CGRect(x: 0, y: 0, width: 1440, height: 900)
+    check(PanelGeometry.automaticDirection(for: CGRect(x: 1300, y: 40, width: 112, height: 100), in: screenVis) == .topLeft,
+          "bottom-right quadrant expands up and left")
+    check(PanelGeometry.automaticDirection(for: CGRect(x: 40, y: 40, width: 112, height: 100), in: screenVis) == .topRight,
+          "bottom-left quadrant expands up and right")
+    check(PanelGeometry.automaticDirection(for: CGRect(x: 1300, y: 760, width: 112, height: 100), in: screenVis) == .bottomLeft,
+          "top-right quadrant expands down and left")
+    check(PanelGeometry.automaticDirection(for: CGRect(x: 40, y: 760, width: 112, height: 100), in: screenVis) == .bottomRight,
+          "top-left quadrant expands down and right")
+
+    let nearCorner = CGRect(x: 24, y: 26, width: 112, height: 100)
+    let snappedCorner = PanelGeometry.snap(nearCorner, to: screenVis, margin: 16, threshold: 18)
+    check(snappedCorner.origin == CGPoint(x: 16, y: 16), "drag release near margin snaps cleanly to corner margin")
+    let midScreen = CGRect(x: 500, y: 400, width: 112, height: 100)
+    check(PanelGeometry.snap(midScreen, to: screenVis, margin: 16, threshold: 18) == midScreen,
+          "drag release away from edges is not moved by magnetic snap")
+
+    // PanelState.autoDirection persistence & legacy default
+    let legacyPanelJSON = Data("{\"visible\":true,\"direction\":\"bottomLeft\"}".utf8)
+    let decodedLegacy = try JSONDecoder().decode(PanelState.self, from: legacyPanelJSON)
+    check(!decodedLegacy.autoDirection && decodedLegacy.direction == .bottomLeft,
+          "legacy panel.json defaults autoDirection to false")
+    var autoState = PanelState()
+    autoState.autoDirection = true
+    let roundTrippedAuto = try JSONDecoder().decode(PanelState.self, from: JSONEncoder().encode(autoState))
+    check(roundTrippedAuto.autoDirection, "autoDirection persists across JSON encode/decode")
+
+    // PetComboTracker streak, trick trigger, cooldown, and window expiry
+    var combo = PetComboTracker()
+    check(combo.registerPet(at: 10.0) == PetComboResult(streak: 1, triggerTrick: false), "first pet starts streak at 1")
+    check(combo.registerPet(at: 10.5) == PetComboResult(streak: 2, triggerTrick: false), "second rapid pet advances streak to 2")
+    check(combo.registerPet(at: 11.0) == PetComboResult(streak: 3, triggerTrick: true), "third rapid pet triggers flip trick")
+    check(combo.registerPet(at: 11.5) == PetComboResult(streak: 1, triggerTrick: false)
+          && combo.registerPet(at: 12.0) == PetComboResult(streak: 2, triggerTrick: false)
+          && combo.registerPet(at: 12.5) == PetComboResult(streak: 3, triggerTrick: false),
+          "trick cooldown suppresses immediate repeat trick")
+    check(combo.registerPet(at: 15.5) == PetComboResult(streak: 1, triggerTrick: false),
+          "gap beyond combo window resets streak to 1")
+    check(combo.registerPet(at: 16.0) == PetComboResult(streak: 2, triggerTrick: false)
+          && combo.registerPet(at: 16.5) == PetComboResult(streak: 3, triggerTrick: true),
+          "trick triggers again once cooldown has elapsed")
+    check(combo.registerPet(at: .nan) == PetComboResult(streak: 1, triggerTrick: false),
+          "non-finite timestamps never crash combo tracker")
+
+    // MascotAnimation.dragFrame respects STOP and Reduce Motion
+    check(MascotAnimation.dragFrame(for: .blocked, reduceMotion: false) == nil, "STOP is never replaced during drag")
+    check(MascotAnimation.dragFrame(for: .sleeping, reduceMotion: true) == nil, "Reduce Motion suppresses drag pose")
+    check(MascotAnimation.dragFrame(for: .sleeping, reduceMotion: false) == .sleepyPeek,
+          "dragging a sleeping dog wakes it into sleepy-peek")
+    check(MascotAnimation.dragFrame(for: .waitingForRead, reduceMotion: false) == .holdingBall,
+          "dragging while holding ball keeps the unread ball")
+    check(MascotAnimation.dragFrame(for: .working, reduceMotion: false) == .celebrating,
+          "dragging a working dog shows a playful lifted pose")
 }
 
 print("\(checks - failures)/\(checks) checks passed")

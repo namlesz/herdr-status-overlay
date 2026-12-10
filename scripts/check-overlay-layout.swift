@@ -621,6 +621,146 @@ struct OverlayLayoutCheck {
         require(controller.celebrationEffect == .off && !controller.isConfettiOnCompleteEnabled,
                 "setting celebration effect to off disables completion effects")
 
-        print("Overlay AppKit layout checks passed (four directions, dynamic badge, restoration, both scrollbar styles, edge dragging and all \(CelebrationEffect.allCases.count) celebration effects).")
+        // Duration badge, blocked accent, focus-in-flight feedback, and preserved highlight layer ordering.
+        controller.setAutoHide(false)
+        let currentState = Mirror(reflecting: controller).children.first { $0.label == "state" }!.value as! PanelState
+        if currentState.minimized { controller.perform(NSSelectorFromString("toggleMinimized")) }
+        controller.setDirection(.topLeft)
+        var uiStore = Store(sources: [.local])
+        let baseT = seconds(100)
+        func renderUI(_ values: [[String: Any]], at now: UInt64, updateAt: UInt64? = nil) throws {
+            let data = try JSONSerialization.data(withJSONObject: ["result": ["terminals": values]])
+            uiStore.succeed("local", generation: uiStore.begin("local"),
+                            agents: try AgentListParser.parse(data), now: updateAt ?? now)
+            controller.render(uiStore.view(now: now))
+        }
+        try renderUI([agent("blk", "blocked", "needs input"), agent("wrk", "working", "building"), agent("dun", "done", "ready")],
+                     at: baseT)
+        uiStore.heartbeat("local", now: baseT + seconds(30))
+        try renderUI([agent("blk", "blocked", "needs input"), agent("wrk", "working", "building"), agent("dun", "done", "ready")],
+                     at: baseT + seconds(75), updateAt: baseT + seconds(60))
+        root.layoutSubtreeIfNeeded()
+        let activeRows = rows(in: root)
+        require(activeRows.count == 3, "three active rows rendered")
+        let blockedRow = activeRows[0] as! NSStackView
+        let blockedLine = blockedRow.arrangedSubviews[0] as! NSStackView
+        let blockedDuration = blockedLine.arrangedSubviews[4] as! NSTextField
+        require(!blockedDuration.isHidden && blockedDuration.stringValue == "1m" && blockedDuration.textColor == .systemYellow,
+                "blocked row waiting over a minute shows an amber 1m duration badge")
+        blockedRow.mouseEntered(with: entered)
+        require(blockedRow.layer?.sublayers?.first?.frame == blockedRow.bounds.insetBy(dx: -6, dy: -2),
+                "blocked row keeps hover highlight at sublayer index 0")
+        controller.setFocusing(AgentKey(paneID: "blk"))
+        controller.flashFocusFailure(for: AgentKey(paneID: "blk"))
+        controller.setFocusing(nil)
+        blockedRow.mouseExited(with: exited)
+
+        // Quick-jump from STOP dog click, unread-ball double-click, and compact badge status pills.
+        var jumped: RowView?
+        controller.onSelect = { jumped = $0 }
+        let dogDown = NSEvent.mouseEvent(with: .leftMouseDown, location: dog.convert(NSPoint(x: dog.bounds.midX, y: dog.bounds.midY), to: nil),
+                                         modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber, context: nil,
+                                         eventNumber: 0, clickCount: 1, pressure: 0)!
+        let dogUp = NSEvent.mouseEvent(with: .leftMouseUp, location: dog.convert(NSPoint(x: dog.bounds.midX, y: dog.bounds.midY), to: nil),
+                                       modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber, context: nil,
+                                       eventNumber: 0, clickCount: 1, pressure: 0)!
+        dog.mouseDown(with: dogDown)
+        dog.mouseUp(with: dogUp)
+        require(jumped?.key.paneID == "blk", "clicking STOP mascot jumps directly to the blocked agent")
+        jumped = nil
+        require(dog.accessibilityLabel() == "Open blocked agent" && dog.accessibilityPerformPress() && jumped?.key.paneID == "blk",
+                "VoiceOver press on STOP mascot opens the blocked agent with an accurate label")
+
+        controller.setAutoHide(true)
+        root.layoutSubtreeIfNeeded()
+        let jumpBadge = badge(in: controller)!
+        let badgeWindowPoint = jumpBadge.convert(NSPoint(x: jumpBadge.bounds.midX, y: jumpBadge.bounds.midY), to: nil)
+        let dogWindowPoint = dog.convert(NSPoint(x: dog.bounds.midX, y: dog.bounds.midY), to: nil)
+        require(!controller.shouldExpandForHover(at: badgeWindowPoint) && controller.shouldExpandForHover(at: dogWindowPoint),
+                "auto-hide excludes compact badge from hover expansion so pills stay clickable while hovering the dog expands")
+        let jumpCounters = jumpBadge.arrangedSubviews.first as! NSStackView
+        let donePill = jumpCounters.arrangedSubviews[2]
+        let pillLoc = donePill.convert(NSPoint(x: donePill.bounds.midX, y: donePill.bounds.midY), to: nil)
+        let pillUp = NSEvent.mouseEvent(with: .leftMouseUp, location: pillLoc, modifierFlags: [], timestamp: 0,
+                                        windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 0)!
+        jumped = nil
+        donePill.mouseUp(with: pillUp)
+        require(jumped?.key.paneID == "dun", "clicking a compact badge status pill jumps directly to a matching agent")
+
+        // Double-click dog while holding blue ball (waitingForRead) opens the unread done agent.
+        try renderUI([agent("dun", "done", "ready")], at: baseT + seconds(100))
+        root.layoutSubtreeIfNeeded()
+        let dogDoubleDown = NSEvent.mouseEvent(with: .leftMouseDown, location: dog.convert(NSPoint(x: dog.bounds.midX, y: dog.bounds.midY), to: nil),
+                                               modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber, context: nil,
+                                               eventNumber: 0, clickCount: 2, pressure: 0)!
+        let dogDoubleUp = NSEvent.mouseEvent(with: .leftMouseUp, location: dog.convert(NSPoint(x: dog.bounds.midX, y: dog.bounds.midY), to: nil),
+                                             modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber, context: nil,
+                                             eventNumber: 0, clickCount: 2, pressure: 0)!
+        jumped = nil
+        dog.mouseDown(with: dogDoubleDown)
+        dog.mouseUp(with: dogDoubleUp)
+        require(jumped?.key.paneID == "dun", "double-clicking mascot with unread ball jumps to the done agent")
+
+        // Right-click context menu provider reaches dog, compact badge, and rows.
+        let stubMenu = NSMenu(title: "Context")
+        controller.contextMenuProvider = { stubMenu }
+        let rightClick = NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                            windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 0)!
+        require(dog.menu(for: rightClick) === stubMenu && badge(in: controller)?.menu(for: rightClick) === stubMenu,
+                "dog and compact badge expose the shared right-click context menu")
+
+        // Auto-direction follows screen quadrants on move and persists across restart.
+        let autoVisible = panel.screen!.visibleFrame
+        controller.setAutoDirection(true)
+        require(controller.isAutoDirectionEnabled, "auto-direction enables cleanly")
+        panel.setFrameOrigin(NSPoint(x: autoVisible.minX + 20, y: autoVisible.maxY - panel.frame.height - 20))
+        controller.windowDidMove(Notification(name: NSWindow.didMoveNotification, object: panel))
+        require(controller.direction == .bottomRight, "moving mascot to top-left switches auto-direction to bottomRight")
+        panel.setFrameOrigin(NSPoint(x: autoVisible.maxX - panel.frame.width - 20, y: autoVisible.minY + 20))
+        controller.windowDidMove(Notification(name: NSWindow.didMoveNotification, object: panel))
+        require(controller.direction == .topLeft, "moving mascot to bottom-right switches auto-direction to topLeft")
+        let restoredAuto = PanelController(stateFile: url)
+        require(restoredAuto.isAutoDirectionEnabled && restoredAuto.direction == .topLeft,
+                "auto-direction preference survives restart")
+        // Drag lifecycle: dragging holds drag state across windowDidMove and snaps + updates direction on drag end.
+        controller.perform(NSSelectorFromString("handleDogDragBegin"))
+        let midDragFlag = Mirror(reflecting: controller).children.first { $0.label == "isDraggingDog" }!.value as! Bool
+        require(midDragFlag, "drag begin marks mascot as actively dragging")
+        let nearTopLeft = NSPoint(x: autoVisible.minX + 24 - (panel.frame.width - (dog.bounds.width + 16)),
+                                  y: autoVisible.maxY - panel.frame.height - 24)
+        panel.setFrameOrigin(nearTopLeft)
+        controller.windowDidMove(Notification(name: NSWindow.didMoveNotification, object: panel))
+        let stillDragging = Mirror(reflecting: controller).children.first { $0.label == "isDraggingDog" }!.value as! Bool
+        require(stillDragging && controller.direction == .topLeft,
+                "active drag defers auto-direction flip and edge snap until release")
+        controller.perform(NSSelectorFromString("handleDogDragEnd"))
+        let afterDragFlag = Mirror(reflecting: controller).children.first { $0.label == "isDraggingDog" }!.value as! Bool
+        let remainingDragMonitors = Mirror(reflecting: controller).children.first { $0.label == "dragEndMonitors" }!.value as! [Any]
+        require(!afterDragFlag && remainingDragMonitors.isEmpty && controller.direction == .bottomRight,
+                "drag release clears drag monitors, ends drag pose, and applies auto-direction")
+        let snappedDog = dogFrame()
+        require(abs((snappedDog.minX - 8) - (autoVisible.minX + 16)) < 1.5
+                && abs((snappedDog.maxY + 2) - (autoVisible.maxY - 16)) < 1.5,
+                "drag release near corner margin snaps mascot cleanly to screen margin")
+        controller.setDirection(.topRight)
+        require(!controller.isAutoDirectionEnabled && controller.direction == .topRight,
+                "selecting an explicit direction turns auto-direction off")
+
+        // Scroll overflow fade shows bottom/top gradients only when list overflows.
+        controller.setAutoHide(false)
+        let overflowRows = (0..<35).map { agent("ov-\($0)", "working", "item") }
+        try renderUI(overflowRows, at: baseT + seconds(105))
+        root.layoutSubtreeIfNeeded()
+        let scrollOverflow = Mirror(reflecting: controller).children.first { $0.label == "scrollOverflow" }!.value as! NSView
+        let overflowLayers = scrollOverflow.layer!.sublayers!
+        require(overflowLayers[0].opacity == 0 && overflowLayers[1].opacity == 1,
+                "overflowing list at top shows only the bottom scroll fade")
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 60))
+        controller.perform(NSSelectorFromString("scrollBoundsChanged"))
+        require(overflowLayers[0].opacity == 1 && overflowLayers[1].opacity == 1,
+                "mid-scroll list shows both top and bottom scroll fades")
+        require(!panel.isVisible, "all new interaction layout checks never display a window")
+
+        print("Overlay AppKit layout checks passed (four directions, auto-direction, dynamic badge, quick-jump, duration badges, context menu, scroll fades, restoration, both scrollbar styles, edge dragging and all \(CelebrationEffect.allCases.count) celebration effects).")
     }
 }
