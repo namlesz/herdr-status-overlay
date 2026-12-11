@@ -56,7 +56,7 @@ hc exec --on <machine> -- powershell.exe -NoProfile -ExecutionPolicy Bypass -Fil
 }
 ```
 
-Optional keys: `command` (explicit argv array instead of `scriptPath`/`gitlabUrl`), `hcBinPath` (otherwise resolved via `HERDR_HC_BIN_PATH`, `PATH`, or `~/.local/bin/hc`), or omit `machine` to run locally. `pollIntervalSeconds` is clamped to `30...3600` and `timeoutSeconds` to `5...120`.
+Optional keys: `command` (explicit argv array instead of `scriptPath`/`gitlabUrl` — e.g. `["pwsh", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "C:/Users/you/.herdr/gitlab-mr-check.ps1", "-GitLabUrl", "https://gitlab.company.local"]` to use PowerShell 7 instead of Windows PowerShell 5.1 `powershell.exe`), `hcBinPath` (otherwise resolved via `HERDR_HC_BIN_PATH`, `PATH`, or `~/.local/bin/hc`), or omit `machine` to run locally. `pollIntervalSeconds` is clamped to `30...3600` and `timeoutSeconds` to `5...120`.
 
 ### What it reports
 
