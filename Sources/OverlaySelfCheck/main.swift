@@ -23,6 +23,7 @@ checkCoreEvents()
 checkCoreEventRPC()
 checkCoreEventSource()
 checkCoreSupervisor()
+checkMergeRequestMonitor()
 
 func json(_ agents: [[String: Any]], extra: [String: Any] = [:]) -> Data {
     let terminals = agents.map { agent -> [String: Any] in

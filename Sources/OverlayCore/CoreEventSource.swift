@@ -64,6 +64,7 @@ public final class CoreEventSource {
     private static let machineRefresh = seconds(15)
     private static let retryDelays: [Double] = [5, 10, 30]
     private static let silenceTimeout = seconds(45)
+    public var onMachineAvailabilityChange: ((MachineAvailability?) -> Void)?
 
     public init(environment: [String: String], expectedPID: Int32, model: OverlayModel,
                 clock: @escaping () -> UInt64 = MonotonicClock.now) {
@@ -99,6 +100,15 @@ public final class CoreEventSource {
     private func run() {
         var failures = 0
         var remote = CoreRemoteState()
+        var lastPublishedMachines: MachineAvailability?
+        var hasPublishedMachines = false
+        func publishMachinesIfNeeded() {
+            if !hasPublishedMachines || remote.machines != lastPublishedMachines {
+                hasPublishedMachines = true
+                lastPublishedMachines = remote.machines
+                onMachineAvailabilityChange?(remote.machines)
+            }
+        }
         var lastMachineCheck: UInt64?
         defer { eventsClient?.reconnect(); machineClient?.reconnect() }
         while !isStopped {
@@ -112,6 +122,7 @@ public final class CoreEventSource {
             let generation = model.begin("local")
             if lastMachineCheck == nil || elapsed(since: lastMachineCheck!, now: clock()) >= Self.machineRefresh {
                 remote.update(try? monitor?.machineList())
+                publishMachinesIfNeeded()
                 lastMachineCheck = clock()
             }
             do {
@@ -128,6 +139,7 @@ public final class CoreEventSource {
                     if let lastCheck = lastMachineCheck, elapsed(since: lastCheck, now: clock()) >= Self.machineRefresh {
                         let previous = remote.machines
                         remote.update(try? monitor?.machineList())
+                        publishMachinesIfNeeded()
                         lastMachineCheck = clock()
                         guard !hasRefresh, !isStopped else { throw CoreRPCError.unavailable }
                         if remote.machines != previous {

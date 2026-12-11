@@ -94,17 +94,25 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let source = SourceConfig.local
     private let model: OverlayModel
     private let eventSource: CoreEventSource
+    private let mrPoller: MergeRequestPoller?
     private let panel: PanelController
     private let delivery = LatestSections()
     private var statusItem: NSStatusItem?
     private var statusDot: CALayer?
     private var latestSections: [SectionView] = []
+    private var latestMRSnapshot: MergeRequestSnapshot = .disabled
     private var timer: Timer?
     private var stopping = false
     private let focusQueue = DispatchQueue(label: "overlay.focus")
+    private let notificationQueue = DispatchQueue(label: "overlay.notifications")
     /// Main thread only.
     private var focusing = false
     private let focusRunner: ProcessRunner = {
+        var limits = RunLimits()
+        limits.timeout = 5
+        return ProcessRunner(limits: limits)
+    }()
+    private let notificationRunner: ProcessRunner = {
         var limits = RunLimits()
         limits.timeout = 5
         return ProcessRunner(limits: limits)
@@ -114,6 +122,20 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let model = OverlayModel(sources: [.local])
         self.model = model
         eventSource = CoreEventSource(environment: environment, expectedPID: corePID, model: model)
+        switch MergeRequestConfig.load(stateDirectory: stateDirectory, environment: environment) {
+        case .disabled:
+            mrPoller = nil
+            latestMRSnapshot = .disabled
+        case .configured(let config):
+            let mrStateFile = stateDirectory.appendingPathComponent("gitlab-mr-state.json")
+            let poller = MergeRequestPoller(config: config, environment: environment, stateFile: mrStateFile)
+            mrPoller = poller
+            latestMRSnapshot = poller.snapshot()
+        case .invalid(let message):
+            NSLog("Herdr Status Overlay: MR watcher config invalid: %@", message)
+            mrPoller = nil
+            latestMRSnapshot = MergeRequestSnapshot(state: .error(message))
+        }
         panel = PanelController(stateFile: stateDirectory.appendingPathComponent("panel.json"))
         super.init()
     }
@@ -132,12 +154,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         panel.onSelect = { [weak self] row in self?.open(row) }
+        panel.onDismissMR = { [weak self] id in self?.mrPoller?.dismiss(id: id) }
         panel.onQuickJump = { [weak self] row in self?.quickJump(to: row) }
         panel.contextMenuProvider = { [weak self] in self?.buildControlMenu() ?? NSMenu() }
         panel.onStateChange = { [weak self] in self?.updateStatusItemAppearance() }
         let initial = model.snapshot()
         latestSections = initial
         panel.render(initial)
+        panel.renderMergeRequests(latestMRSnapshot)
         panel.restoreVisibility()
         installStatusItem()
         updateStatusItemAppearance()
@@ -150,10 +174,28 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Freshness and retention advance with time even when no read finishes.
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [model] _ in model.tick() }
         NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [model, eventSource] _ in
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [model, eventSource, mrPoller] _ in
                 model.wake()
                 eventSource.refresh()
+                mrPoller?.wake()
             }
+        if let mrPoller {
+            eventSource.onMachineAvailabilityChange = { [weak mrPoller] availability in
+                mrPoller?.updateMachineAvailability(availability)
+            }
+            mrPoller.onChange = { [weak self] snapshot in
+                DispatchQueue.main.async {
+                    guard let self, !self.stopping else { return }
+                    self.latestMRSnapshot = snapshot
+                    self.panel.renderMergeRequests(snapshot)
+                    self.updateStatusItemAppearance()
+                }
+            }
+            mrPoller.onNotify = { [weak self] notifications in
+                self?.deliverNotifications(notifications)
+            }
+            mrPoller.start()
+        }
         eventSource.start()
     }
 
@@ -173,11 +215,24 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         stopping = true
         timer?.invalidate()
         focusRunner.cancel()
+        notificationRunner.cancel()
+        mrPoller?.stop()
         eventSource.stop()
+        _ = mrPoller?.drain(timeout: 2)
         _ = eventSource.drain(timeout: 3)
         panel.dismissTransientOverlays()
         panel.saveState()
         exit(0)
+    }
+
+    private func deliverNotifications(_ notifications: [MergeRequestNotification]) {
+        guard !stopping else { return }
+        notificationQueue.async { [weak self, notificationRunner] in
+            for note in notifications {
+                guard let self, !self.stopping else { return }
+                _ = notificationRunner.run(note.osascriptArguments())
+            }
+        }
     }
 
     /// Universal Command-click target: focus the highest-priority row, or just activate Herdr when idle.
@@ -269,12 +324,20 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 dotColor = .systemBlue
             } else if (counts[.done] ?? 0) > 0 {
                 dotColor = .systemGreen
+            } else if latestMRSnapshot.blockingCount > 0 {
+                dotColor = .systemOrange
+            } else if latestMRSnapshot.readyCount > 0 {
+                dotColor = .systemGreen
             } else {
                 dotColor = nil
             }
         } else {
             dotColor = latestSections.isEmpty ? nil : .systemGray
             if !latestSections.isEmpty { summaryParts.append("unavailable") }
+        }
+        if latestMRSnapshot.totalCount > 0 {
+            let n = latestMRSnapshot.totalCount
+            summaryParts.append(n == 1 ? "1 MR" : "\(n) MRs")
         }
         if let dot = statusDot {
             let bounds = button.bounds
@@ -311,6 +374,26 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                    action: #selector(openPriorityAgent), keyEquivalent: "")
         openHerdr.target = self
         menu.addItem(openHerdr)
+
+        if latestMRSnapshot.isEnabled {
+            menu.addItem(.separator())
+            let mrStatus = NSMenuItem(title: mrStatusSummary(), action: nil, keyEquivalent: "")
+            mrStatus.isEnabled = false
+            menu.addItem(mrStatus)
+            if mrPoller != nil {
+                let refreshMR = NSMenuItem(title: "Refresh Merge Requests",
+                                           action: #selector(refreshMergeRequests), keyEquivalent: "")
+                refreshMR.target = self
+                menu.addItem(refreshMR)
+                if latestMRSnapshot.dismissedCount > 0 {
+                    let restoreMR = NSMenuItem(
+                        title: "Restore dismissed MRs (\(latestMRSnapshot.dismissedCount))",
+                        action: #selector(clearDismissedMergeRequests), keyEquivalent: "")
+                    restoreMR.target = self
+                    menu.addItem(restoreMR)
+                }
+            }
+        }
         menu.addItem(.separator())
 
         let toggle = NSMenuItem(title: panel.isVisibilityEnabled ? "Hide panel" : "Show panel",
@@ -413,6 +496,32 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func openPriorityAgent() {
         quickJump(to: SectionView.priorityRow(in: latestSections))
+    }
+
+    private func mrStatusSummary() -> String {
+        switch latestMRSnapshot.state {
+        case .disabled:
+            return "MR watcher: disabled"
+        case .waitingForMachine(let machine):
+            return "MR watcher: waiting for \(machine)"
+        case .checking:
+            return "MR watcher: checking…"
+        case .ok:
+            if latestMRSnapshot.totalCount == 0 {
+                return "MR watcher: all quiet"
+            }
+            return "MR watcher: \(latestMRSnapshot.totalCount) needing attention"
+        case .error(let message):
+            return "MR watcher: \(message)"
+        }
+    }
+
+    @objc private func refreshMergeRequests() {
+        mrPoller?.refreshNow()
+    }
+
+    @objc private func clearDismissedMergeRequests() {
+        mrPoller?.clearDismissed()
     }
 
     @objc private func toggle() {

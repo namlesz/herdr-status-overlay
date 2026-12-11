@@ -25,6 +25,28 @@ pi -e /absolute/path/to/herdr-status-overlay/integrations/pi-background-overlay.
 
 `pi-subagents` already reports its own jobs. A job that cannot be confirmed from Pi history stops displaying after about 30 minutes.
 
+## Optional GitLab Merge Request watcher (via Herdr SSH)
+
+If your corporate GitLab lives behind a VPN on a remote Windows machine connected to Herdr, you can enable a lightweight MR watcher for open Merge Requests **created by you** (`scope=created_by_me`). The GitLab token stays on the Windows machine; the overlay polls it periodically via `hc exec --on <machine>` only while that machine is connected.
+
+1. Copy [`integrations/gitlab-mr-check.ps1`](integrations/gitlab-mr-check.ps1) (zero-dependency PowerShell, uses Windows system CA certificates) — or [`integrations/gitlab-mr-check.mjs`](integrations/gitlab-mr-check.mjs) if Node.js is preferred — to the Windows machine.
+2. On Windows, authenticate with `glab auth login` (auto-detected) or set the `GITLAB_TOKEN` environment variable (read-only `read_api` scope is enough).
+3. On macOS, create `gitlab-mr.json` inside your overlay state directory (default `~/Library/Application Support/HerdrStatusOverlay/gitlab-mr.json`, or set `HERDR_OVERLAY_MR_CONFIG_PATH`):
+
+```json
+{
+  "enabled": true,
+  "machine": "work-win",
+  "scriptPath": "C:/Users/you/herdr/gitlab-mr-check.ps1",
+  "gitlabUrl": "https://gitlab.company.local",
+  "pollIntervalSeconds": 90,
+  "notificationsEnabled": true,
+  "notifyOnReady": true
+}
+```
+
+When an MR gets an unresolved comment from someone else, a failed pipeline, a conflict, requested changes, or becomes ready to merge (green + approved), the overlay shows a counter badge, lists minimal details (`!iid`, repo, action) when expanded, and sends a native macOS notification on new changes. Click an MR row to dismiss it until its next update.
+
 ## Mascot interactions
 
 Hover over the expanded list and the dog points to it while a small marker pulses. The usual animations pause until the pointer leaves the list; STOP always takes priority. You can still drag the dog to move the overlay.

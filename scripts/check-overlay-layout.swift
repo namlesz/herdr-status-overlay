@@ -826,8 +826,52 @@ struct OverlayLayoutCheck {
         controller.perform(NSSelectorFromString("scrollBoundsChanged"))
         require(overflowLayers[0].opacity == 1 && overflowLayers[1].opacity == 1,
                 "mid-scroll list shows both top and bottom scroll fades")
+
+        // Merge Request badge and expanded card rendering + dismissal callback.
+        let mrItems = [
+            MergeRequestAttention(id: "42!142", iid: 142, repo: "payments-api",
+                                  reasons: [.comment], detail: "Jan", updatedAt: "2026-12-11T10:00:00Z"),
+            MergeRequestAttention(id: "42!151", iid: 151, repo: "web-app",
+                                  reasons: [.readyToMerge], detail: nil, updatedAt: "2026-12-11T10:05:00Z")
+        ]
+        var dismissedID: String?
+        controller.onDismissMR = { dismissedID = $0 }
+        try renderUI([agent("idl", "idle", "quiet")], at: baseT + seconds(120))
+        controller.setAutoHide(true)
+        controller.renderMergeRequests(MergeRequestSnapshot(state: .ok, items: mrItems))
+        root.layoutSubtreeIfNeeded()
+        let mrBadge = badge(in: controller)
+        require(mrBadge != nil && mrBadge?.toolTip?.contains("2 MRs need attention") == true,
+                "auto-hide compact badge renders MR counter even when coding agents are idle")
+
+        controller.setAutoHide(false)
+        root.layoutSubtreeIfNeeded()
+        let mrCard = Mirror(reflecting: controller).children.first { $0.label == "mrCard" }!.value as? NSStackView
+        require(mrCard != nil, "expanded panel shows Merge Requests card when MRs need attention")
+        let mrRows = rows(in: mrCard!)
+        require(mrRows.count == 2, "Merge Requests card renders one row per MR")
+        let firstMRRow = mrRows[0] as! NSStackView
+        require(firstMRRow.accessibilityLabel()?.contains("!142") == true
+                && firstMRRow.accessibilityLabel()?.contains("payments-api") == true
+                && firstMRRow.accessibilityLabel()?.contains("comment (Jan)") == true,
+                "MR row shows MR number, repo name, and concise action")
+        let mrLoc = firstMRRow.convert(NSPoint(x: firstMRRow.bounds.midX, y: firstMRRow.bounds.midY), to: nil)
+        let mrClickDown = NSEvent.mouseEvent(with: .leftMouseDown, location: mrLoc, modifierFlags: [],
+                                             timestamp: 0, windowNumber: panel.windowNumber, context: nil,
+                                             eventNumber: 0, clickCount: 1, pressure: 0)!
+        let mrClickUp = NSEvent.mouseEvent(with: .leftMouseUp, location: mrLoc, modifierFlags: [],
+                                           timestamp: 0, windowNumber: panel.windowNumber, context: nil,
+                                           eventNumber: 0, clickCount: 1, pressure: 0)!
+        firstMRRow.mouseDown(with: mrClickDown)
+        firstMRRow.mouseUp(with: mrClickUp)
+        require(dismissedID == "42!142", "clicking an MR row invokes onDismissMR with its ID")
+
+        controller.renderMergeRequests(MergeRequestSnapshot(state: .ok, items: []))
+        root.layoutSubtreeIfNeeded()
+        let clearedMRCard = Mirror(reflecting: controller).children.first { $0.label == "mrCard" }!.value as? NSStackView
+        require(clearedMRCard == nil, "Merge Requests card disappears cleanly when 0 MRs need attention")
         require(!panel.isVisible, "all new interaction layout checks never display a window")
 
-        print("Overlay AppKit layout checks passed (four directions, auto-direction, dynamic badge, quick-jump, duration badges, context menu, scroll fades, restoration, both scrollbar styles, edge dragging and all \(CelebrationEffect.allCases.count) celebration effects).")
+        print("Overlay AppKit layout checks passed (four directions, auto-direction, dynamic badge, MR badge/card, quick-jump, duration badges, context menu, scroll fades, restoration, both scrollbar styles, edge dragging and all \(CelebrationEffect.allCases.count) celebration effects).")
     }
 }

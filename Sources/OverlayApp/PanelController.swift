@@ -653,10 +653,12 @@ private final class ClickableRow: NSStackView {
         highlight.opacity = visible ? 1 : 0
     }
 
-    func setBlockedAccent(_ visible: Bool) {
+    func setBlockedAccent(_ visible: Bool, color: NSColor = .systemYellow) {
         blockedAccentVisible = visible
         guard visible || blockedFill.superlayer != nil else { return }
         ensureHighlightAtIndexZero()
+        blockedFill.backgroundColor = color.withAlphaComponent(0.11).cgColor
+        blockedBar.backgroundColor = color.withAlphaComponent(0.85).cgColor
         if blockedFill.superlayer == nil { layer?.insertSublayer(blockedFill, above: highlight) }
         if blockedBar.superlayer == nil { layer?.insertSublayer(blockedBar, above: blockedFill) }
         layoutBlockedLayers()
@@ -767,7 +769,9 @@ final class PanelController: NSObject, NSWindowDelegate {
     private let canSaveState: Bool
     private var state: PanelState
     private var rendered: [SectionView]?
+    private var mrSnapshot: MergeRequestSnapshot = .disabled
     private var sectionCards: [String: NSStackView] = [:]
+    private var mrCard: NSStackView?
     private var rowViews: [String: [AgentKey: ClickableRow]] = [:]
     private var focusingKey: AgentKey?
     private let dog = DogView(frame: NSRect(x: 0, y: 0, width: DogView.side, height: DogView.side))
@@ -812,6 +816,8 @@ final class PanelController: NSObject, NSWindowDelegate {
     private var contentWidth: CGFloat = PanelController.width
     /// Called on the main thread when the user clicks an agent row.
     var onSelect: ((RowView) -> Void)?
+    /// Called on the main thread when the user clicks an MR row to dismiss it until its next change.
+    var onDismissMR: ((String) -> Void)?
     /// Called on the main thread on universal Command-click with the highest-priority row (or nil to just activate Herdr).
     var onQuickJump: ((RowView?) -> Void)?
     /// Builds a right-click context menu for the mascot, compact badge, and panel.
@@ -1122,6 +1128,21 @@ final class PanelController: NSObject, NSWindowDelegate {
         }
     }
 
+    func renderMergeRequests(_ snapshot: MergeRequestSnapshot) {
+        guard snapshot != mrSnapshot else { return }
+        let previous = mrSnapshot
+        mrSnapshot = snapshot
+        let sameCompactSummary = compact
+            && previous.totalCount == snapshot.totalCount
+            && (previous.blockingCount > 0) == (snapshot.blockingCount > 0)
+            && previous.items.map(\.iid) == snapshot.items.map(\.iid)
+        if !sameCompactSummary {
+            rebuildContent()
+        } else {
+            updateVisibility()
+        }
+    }
+
     @objc private func accessibilityDisplayChanged() {
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
@@ -1156,6 +1177,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     private func rebuildContent() {
         defer { updateListHover() }
         sectionCards.removeAll()
+        mrCard = nil
         rowViews.removeAll()
         compactBadge?.removeFromSuperview()
         compactBadge = nil
@@ -1173,6 +1195,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         } else {
             addDogCorner()
             for section in sections { addSection(section) }
+            addMergeRequestCardIfNeeded()
         }
         updateDogMood()
         resize()
@@ -1188,6 +1211,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         let canIdleHide = state.visible && state.autoHide && !hover.expanded
             && !pointerInsidePanel
             && SectionView.isQuiet(sections)
+            && mrSnapshot.totalCount == 0
         if !canIdleHide {
             idleHideTimer?.invalidate()
             idleHideTimer = nil
@@ -1710,14 +1734,13 @@ final class PanelController: NSObject, NSWindowDelegate {
         let unavailable = sections.filter(\.stale).map(\.label)
         if state.autoHide {
             contentWidth = mascotSide + 16
-            if counts?.isEmpty != true {
+            if counts?.isEmpty != true || mrSnapshot.totalCount > 0 {
                 addCompactBadge(counts, unavailable: unavailable)
             }
             return
         }
         let card = makeCard(fillWidth: false, speechTail: true)
-        let counters = countView(counts, order: [.working, .blocked, .done],
-                                 emptyText: "No active agents")
+        let counters = compactCounterView(counts, badgeStyle: false, emptyText: "No active agents")
         // Measure before attaching to the old panel width; stack fitting sizes can retain that width.
         let counterWidth = counters.fittingSize.width
         let button = toggleButton()
@@ -1742,7 +1765,7 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     private func addCompactBadge(_ counts: [DisplayStatus: Int]?, unavailable: [String]) {
         guard let root = panel.contentView else { return }
-        let counters = countView(counts, order: [.working, .blocked, .done], badgeStyle: true)
+        let counters = compactCounterView(counts, badgeStyle: true)
         let badge = CompactBadgeView(views: [counters])
         badge.onContextMenu = { [weak self] in self?.contextMenuProvider?() }
         let horizontalInset: CGFloat = 11.25
@@ -1805,6 +1828,10 @@ final class PanelController: NSObject, NSWindowDelegate {
             guard let card = sectionCards[section.id], stack.arrangedSubviews[index] !== card else { continue }
             stack.removeArrangedSubview(card)
             stack.insertArrangedSubview(card, at: index)
+        }
+        if let card = mrCard, stack.arrangedSubviews.last !== card {
+            stack.removeArrangedSubview(card)
+            stack.addArrangedSubview(card)
         }
         updateDogMood()
         if layoutChanged { resize() }
@@ -1914,6 +1941,148 @@ final class PanelController: NSObject, NSWindowDelegate {
         counters.spacing = badgeStyle ? 8.75 : 10
         counters.toolTip = summary.joined(separator: " · ")
         return counters
+    }
+
+    private func compactCounterView(_ counts: [DisplayStatus: Int]?, badgeStyle: Bool,
+                                    emptyText: String = "no agents") -> NSView {
+        let mrCount = mrSnapshot.totalCount
+        guard mrCount > 0 else {
+            return countView(counts, order: [.working, .blocked, .done], emptyText: emptyText, badgeStyle: badgeStyle)
+        }
+        let mrColor: NSColor = mrSnapshot.blockingCount > 0 ? .systemOrange : .systemGreen
+        let mrNumber = label("\(mrCount)", size: badgeStyle ? 15 : 13)
+        mrNumber.textColor = badgeStyle
+            ? NSColor(srgbRed: 0.98, green: 0.95, blue: 0.89, alpha: 1) : mrColor
+        let mrSymbol = mrSnapshot.blockingCount > 0 ? "arrow.triangle.merge" : "checkmark.seal.fill"
+        let mrIcon = NSImageView()
+        mrIcon.image = NSImage(systemSymbolName: mrSymbol, accessibilityDescription: "Merge requests")?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: badgeStyle ? 11.25 : 12, weight: .regular))
+        mrIcon.contentTintColor = mrColor
+        mrIcon.widthAnchor.constraint(equalToConstant: (badgeStyle ? 11.25 : 12) + 2).isActive = true
+        let mrPair = NSStackView(views: [mrIcon, mrNumber])
+        mrPair.alignment = .centerY
+        mrPair.spacing = badgeStyle ? 5 : 3
+
+        let mrList = mrSnapshot.items.prefix(3).map { "!\($0.iid)" }.joined(separator: ", ")
+            + (mrCount > 3 ? "…" : "")
+        let mrSummary = mrCount == 1
+            ? "1 MR needs attention (\(mrList))"
+            : "\(mrCount) MRs need attention (\(mrList))"
+
+        let hasAgentPart = counts == nil || counts?.isEmpty == false
+        guard hasAgentPart else {
+            mrPair.toolTip = mrSummary
+            return mrPair
+        }
+        let agentCounters = countView(counts, order: [.working, .blocked, .done],
+                                      emptyText: emptyText, badgeStyle: badgeStyle)
+        let combined = NSStackView(views: [agentCounters, mrPair])
+        combined.orientation = .horizontal
+        combined.alignment = .centerY
+        combined.spacing = badgeStyle ? 8.75 : 10
+        let parts = [agentCounters.toolTip, mrSummary].compactMap { $0 }.filter { !$0.isEmpty }
+        combined.toolTip = parts.joined(separator: " · ")
+        return combined
+    }
+
+    private func addMergeRequestCardIfNeeded() {
+        guard mrSnapshot.totalCount > 0 else { return }
+        let card = makeCard()
+        mrCard = card
+
+        let titleField = label("Merge Requests", size: 15, bold: true)
+        titleField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        titleField.toolTip = "Merge Requests created by you needing attention"
+
+        var headerCounters: [NSView] = []
+        if mrSnapshot.blockingCount > 0 {
+            let icon = mrHeaderIcon("arrow.triangle.merge", color: .systemOrange, description: "MRs needing action")
+            let count = label("\(mrSnapshot.blockingCount)", size: 13)
+            count.textColor = .systemOrange
+            let pair = NSStackView(views: [icon, count])
+            pair.alignment = .centerY
+            pair.spacing = 3
+            headerCounters.append(pair)
+        }
+        if mrSnapshot.readyCount > 0 {
+            let icon = mrHeaderIcon("checkmark.seal.fill", color: .systemGreen, description: "MRs ready to merge")
+            let count = label("\(mrSnapshot.readyCount)", size: 13)
+            count.textColor = .systemGreen
+            let pair = NSStackView(views: [icon, count])
+            pair.alignment = .centerY
+            pair.spacing = 3
+            headerCounters.append(pair)
+        }
+        let counterStack = NSStackView(views: headerCounters)
+        counterStack.orientation = .horizontal
+        counterStack.alignment = .centerY
+        counterStack.spacing = 10
+
+        let titleLine = NSStackView(views: [titleField, NSView(), counterStack])
+        titleLine.orientation = .horizontal
+        titleLine.alignment = .centerY
+        titleLine.spacing = 6
+        card.addArrangedSubview(titleLine)
+        titleLine.widthAnchor.constraint(equalTo: card.widthAnchor, constant: -24).isActive = true
+
+        for item in mrSnapshot.items {
+            let row = mrRowView(item)
+            card.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: card.widthAnchor, constant: -24).isActive = true
+        }
+    }
+
+    private func mrHeaderIcon(_ symbol: String, color: NSColor, description: String) -> NSImageView {
+        let icon = NSImageView()
+        icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: description)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .regular))
+        icon.contentTintColor = color
+        icon.widthAnchor.constraint(equalToConstant: 14).isActive = true
+        return icon
+    }
+
+    private func mrRowView(_ item: MergeRequestAttention) -> ClickableRow {
+        let color: NSColor = item.isBlocking ? .systemOrange : .systemGreen
+        let symbol: String
+        switch item.primaryReason {
+        case .changesRequested: symbol = "exclamationmark.bubble.fill"
+        case .comment: symbol = "bubble.left.fill"
+        case .pipelineFailed: symbol = "xmark.octagon.fill"
+        case .conflict: symbol = "exclamationmark.triangle.fill"
+        case .readyToMerge: symbol = "checkmark.seal.fill"
+        }
+        let icon = NSImageView()
+        icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: item.primaryReason.shortLabel)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 14, weight: .regular))
+        icon.contentTintColor = color
+        icon.widthAnchor.constraint(equalToConstant: 16).isActive = true
+
+        let number = label("!\(item.iid)", size: 14, bold: true)
+        number.setContentHuggingPriority(.required, for: .horizontal)
+        number.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let repo = label(item.repo, size: 14, secondary: true)
+        repo.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let line = NSStackView(views: [icon, number, repo, NSView()])
+        line.orientation = .horizontal
+        line.alignment = .centerY
+        line.spacing = 6
+
+        let details = ClickableRow(views: [line])
+        details.orientation = .vertical
+        details.alignment = .leading
+        details.spacing = 2
+        details.toolTip = "!\(item.iid) · \(item.repo) — \(item.actionText). Click to dismiss until next update."
+        details.setAccessibilityElement(true)
+        details.setAccessibilityRole(.button)
+        details.setAccessibilityLabel("Merge Request !\(item.iid), \(item.repo), \(item.actionText)")
+        details.setAccessibilityHelp("Dismiss until next update")
+        details.onClick = { [weak self] in self?.onDismissMR?(item.id) }
+        details.onContextMenu = { [weak self] in self?.contextMenuProvider?() }
+        details.setBlockedAccent(true, color: color)
+        line.widthAnchor.constraint(equalTo: details.widthAnchor).isActive = true
+        addActivity(item.actionText, to: details)
+        return details
     }
 
     private func rowView(_ row: RowView, stale: Bool) -> NSView {
