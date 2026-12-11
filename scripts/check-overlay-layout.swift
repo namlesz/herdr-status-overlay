@@ -28,9 +28,15 @@ struct OverlayLayoutCheck {
         let descent = AutoHideStairs.returning
         require(climb.duration > descent.duration, "Auto-hide climbs more slowly than it descends")
         for stairs in AutoHideStairs.allCases {
-            let sequence = (0..<4).map { stairs.frameIndex(at: (CGFloat($0) + 0.5) / 4) }
-            require(sequence == [0, 1, 2, 3], "play all four staircase scenes once in drawing order")
-            require(stairs.frameIndex(at: 1) == 3, "hold the last scene at the end of the transition")
+            let count = stairs.frameNames.count
+            let sequence = (0..<count).map { stairs.frameIndex(at: (CGFloat($0) + 0.5) / CGFloat(count)) }
+            require(sequence == Array(0..<count), "play all \(count) staircase scenes once in drawing order")
+            require(stairs.frameIndex(at: -.infinity) == 0 && stairs.frameIndex(at: -1) == 0
+                    && stairs.frameIndex(at: .nan) == 0,
+                    "clamp non-positive and NaN staircase progress safely to the first scene")
+            require(stairs.frameIndex(at: 1) == count - 1 && stairs.frameIndex(at: 1e30) == count - 1
+                    && stairs.frameIndex(at: .infinity) == count - 1,
+                    "hold the last scene at and beyond the end of the transition without trapping")
         }
         let stairFrames = try AutoHideStairs.allCases.flatMap(\.frameNames).map { name in
             guard let url = Bundle.module.url(forResource: name, withExtension: "png", subdirectory: "Dog") else {
@@ -38,7 +44,7 @@ struct OverlayLayoutCheck {
             }
             return try Data(contentsOf: url)
         }
-        require(Set(stairFrames).count == 8, "climb and descent have eight distinct bundled drawings")
+        require(Set(stairFrames).count == 12, "climb (4) and descent (8) have twelve distinct bundled drawings")
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -47,6 +53,22 @@ struct OverlayLayoutCheck {
         state.autoHide = true
         let url = directory.appendingPathComponent("panel.json")
         try JSONEncoder().encode(state).write(to: url)
+        let unreadableURL = directory.appendingPathComponent("invalid-panel.json")
+        let invalidState = Data("not JSON".utf8)
+        try invalidState.write(to: unreadableURL)
+        PanelController(stateFile: unreadableURL).restoreVisibility()
+        require(try Data(contentsOf: unreadableURL) == invalidState, "startup never overwrites unreadable preferences")
+        let firstLaunchURL = directory.appendingPathComponent("new-panel.json")
+        PanelController(stateFile: firstLaunchURL).restoreVisibility()
+        require(FileManager.default.fileExists(atPath: firstLaunchURL.path), "first launch can save new preferences")
+        let futureURL = directory.appendingPathComponent("future-panel.json")
+        let futureState = Data(#"{"direction":"future","visible":false,"dogScalePercent":200}"#.utf8)
+        try futureState.write(to: futureURL)
+        let futureController = PanelController(stateFile: futureURL)
+        futureController.restoreVisibility()
+        require(futureController.direction == .topLeft && !futureController.isVisibilityEnabled && futureController.dogScalePercent == 200,
+                "unknown direction falls back without resetting other preferences")
+        require(try Data(contentsOf: futureURL) == futureState, "startup preserves the entire file with an unsupported direction")
         let controller = PanelController(stateFile: url)
         // Keep test-only access out of the production interface.
         let children = Mirror(reflecting: controller).children
@@ -132,6 +154,11 @@ struct OverlayLayoutCheck {
                                        windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 0)!
         row.mouseUp(with: click)
         require(selected?.activity == "updated" && selected?.status == .done, "click uses updated row payload")
+        selected = nil
+        require(row.isAccessibilityElement() && row.accessibilityRole() == .button
+                && row.accessibilityLabel()?.contains("updated") == true && row.accessibilityPerformPress()
+                && selected?.activity == "updated" && selected?.key == AgentKey(paneID: "one") && !panel.isKeyWindow,
+                "agent row exposes the current payload through an accessibility press without making the panel key")
         var pi = agent("one", "idle", "Pi")
         pi["status"] = ["state": "idle", "app": "Pi"]
         pi["turn"] = 1

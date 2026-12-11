@@ -18,7 +18,7 @@ public struct ConfettiTrigger: Equatable {
 
     /// Records existing completion timestamps without firing so enabling confetti or restoring never replays old bursts.
     public mutating func resetSeen(from sections: [SectionView]) {
-        seenEvents = currentEvents(in: sections)
+        seenEvents.merge(currentEvents(in: sections), uniquingKeysWith: max)
     }
 
     /// Returns true when at least one fresh, previously unseen completion should trigger a confetti burst.
@@ -30,16 +30,16 @@ public struct ConfettiTrigger: Equatable {
         panelVisible: Bool,
         reduceMotion: Bool
     ) -> Bool {
-        let current = currentEvents(in: sections)
+        // A background record can hide a completion briefly; keep it seen until it is too old to fire.
+        seenEvents = seenEvents.filter { elapsed(since: $0.value, now: now) < Self.freshnessWindow }
         var hasFreshUnseen = false
-        for (key, eventAt) in current {
-            guard seenEvents[key] != eventAt else { continue }
-            if now >= eventAt && now - eventAt < Self.freshnessWindow {
-                hasFreshUnseen = true
-            }
+        for (key, eventAt) in currentEvents(in: sections) {
+            guard now >= eventAt, now - eventAt < Self.freshnessWindow,
+                  seenEvents[key].map({ eventAt > $0 }) ?? true else { continue }
+            // Mark it even if the burst is disabled, hidden, or on cooldown.
+            seenEvents[key] = eventAt
+            hasFreshUnseen = true
         }
-        // Always advance seen timestamps so completions suppressed while hidden/disabled/reduced-motion never fire retroactively.
-        seenEvents = current
 
         guard hasFreshUnseen, enabled, panelVisible, !reduceMotion else { return false }
         if let lastBurstAt, elapsed(since: lastBurstAt, now: now) < Self.cooldown {

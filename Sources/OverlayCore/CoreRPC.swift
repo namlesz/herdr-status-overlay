@@ -24,7 +24,8 @@ public final class CoreRPCClient {
             path = override
         } else {
             let home = environment["HOME"] ?? NSHomeDirectory()
-            let state = environment["XDG_STATE_HOME"] ?? URL(fileURLWithPath: home).appendingPathComponent(".local/state").path
+            let state = environment["XDG_STATE_HOME"].flatMap { $0.isEmpty ? nil : $0 }
+                ?? URL(fileURLWithPath: home).appendingPathComponent(".local/state").path
             let session = environment["HC_SESSION"] ?? "default"
             let lockFile = URL(fileURLWithPath: state).appendingPathComponent("herdr-core/\(session)/core.lock")
             if let contents = try? String(contentsOf: lockFile, encoding: .utf8) { path = contents.trimmingCharacters(in: .whitespacesAndNewlines) }

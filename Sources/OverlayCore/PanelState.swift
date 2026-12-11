@@ -39,6 +39,8 @@ public struct PanelState: Codable {
         }
     }
     public var direction: PanelDirection = .topLeft
+    /// An older overlay can display this file but must not overwrite an unsupported direction.
+    public private(set) var hasUnsupportedDirection = false
     /// When enabled, dragging the mascot automatically chooses the expansion quadrant.
     public var autoDirection = false
     /// Older manual-mode files stored the full panel, not the fixed mascot footprint.
@@ -79,7 +81,11 @@ public struct PanelState: Codable {
         } else {
             celebrationEffect = legacyConfetti ? .fixed(.confetti) : .off
         }
-        direction = try values.decodeIfPresent(PanelDirection.self, forKey: .direction) ?? .topLeft
+        do {
+            direction = try values.decodeIfPresent(PanelDirection.self, forKey: .direction) ?? .topLeft
+        } catch {
+            hasUnsupportedDirection = true
+        }
         autoDirection = try values.decodeIfPresent(Bool.self, forKey: .autoDirection) ?? false
         mascotAnchored = try values.decodeIfPresent(Bool.self, forKey: .mascotAnchored) ?? false
         screen = try values.decodeIfPresent(UInt32.self, forKey: .screen)

@@ -3,6 +3,8 @@ import Foundation
 
 public enum OverlayStateDirectory {
     public static func resolve(home: String, xdgStateHome: String?, override: String? = nil) throws -> URL {
+        let xdgStateHome = xdgStateHome.flatMap { $0.isEmpty ? nil : $0 }
+        let override = override.flatMap { $0.isEmpty ? nil : $0 }
         let defaultURL = override.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? xdgStateHome.map {
             URL(fileURLWithPath: $0, isDirectory: true).appendingPathComponent("herdr-status-overlay", isDirectory: true)
         } ?? URL(fileURLWithPath: home, isDirectory: true)

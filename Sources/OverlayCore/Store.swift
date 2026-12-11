@@ -42,11 +42,13 @@ public struct RowView: Equatable {
     public let urgentDuration: Bool
     /// Monotonic timestamp when this row entered its current fresh display status.
     public let statusChangedAt: UInt64?
+    /// Monotonic timestamp of a newer unread turn while the display status stayed .done.
+    public let unreadChangedAt: UInt64?
 
     public init(sourceID: String, key: AgentKey, status: DisplayStatus, label: String,
                 place: String?, activity: String?, completionEventAt: UInt64?,
                 statusDuration: String? = nil, urgentDuration: Bool = false,
-                statusChangedAt: UInt64? = nil) {
+                statusChangedAt: UInt64? = nil, unreadChangedAt: UInt64? = nil) {
         self.sourceID = sourceID
         self.key = key
         self.status = status
@@ -57,6 +59,7 @@ public struct RowView: Equatable {
         self.statusDuration = statusDuration
         self.urgentDuration = urgentDuration
         self.statusChangedAt = statusChangedAt
+        self.unreadChangedAt = unreadChangedAt
     }
 }
 
@@ -115,7 +118,7 @@ public struct SectionView: Equatable {
             var hasTimestamp = false
             for row in rows where row.status == candidate {
                 let timestamp: UInt64? = candidate == .done
-                    ? [row.statusChangedAt, row.completionEventAt].compactMap { $0 }.max()
+                    ? [row.statusChangedAt, row.completionEventAt, row.unreadChangedAt].compactMap { $0 }.max()
                     : row.statusChangedAt
                 if best == nil {
                     best = row
@@ -139,6 +142,12 @@ public struct SectionView: Equatable {
 public struct Store {
     private enum Invalidation: Equatable { case failure(ReadFailure), wake }
 
+    private struct RowTiming {
+        let status: DisplayStatus
+        let since: UInt64
+        let turn: UInt64?
+        let unreadChangedAt: UInt64?
+    }
     private struct Source {
         let config: SourceConfig
         var agents: [AgentRecord] = []
@@ -146,7 +155,7 @@ public struct Store {
         var invalidation: Invalidation?
         var generation: UInt64 = 0
         var tracker = CompletionTracker()
-        var statusSince: [AgentKey: (status: DisplayStatus, since: UInt64)] = [:]
+        var statusSince: [AgentKey: RowTiming] = [:]
     }
 
     private var sources: [Source]
@@ -178,14 +187,17 @@ public struct Store {
             sources[index].invalidation = nil
         }
         sources[index].tracker.apply(agents, now: now)
-        var nextSince: [AgentKey: (status: DisplayStatus, since: UInt64)] = [:]
+        var nextSince: [AgentKey: RowTiming] = [:]
         for agent in agents {
             let status = sources[index].tracker.display(agent)
-            if let previous = sources[index].statusSince[agent.key], previous.status == status {
-                nextSince[agent.key] = previous
-            } else {
-                nextSince[agent.key] = (status, now)
+            let previous = sources[index].statusSince[agent.key]
+            let sameStatus = previous?.status == status
+            var unreadChangedAt = sameStatus ? previous?.unreadChangedAt : nil
+            if status == .done, sameStatus, let turn = agent.turn, let oldTurn = previous?.turn, turn > oldTurn {
+                unreadChangedAt = now
             }
+            nextSince[agent.key] = RowTiming(status: status, since: (sameStatus ? previous?.since : nil) ?? now,
+                                            turn: agent.turn, unreadChangedAt: unreadChangedAt)
         }
         sources[index].statusSince = nextSince
         return true
@@ -247,7 +259,7 @@ public struct Store {
                                     completionEventAt: agent.hasActiveRecords ? nil : source.tracker.completionEventAt(agent.key),
                                     statusDuration: age.flatMap { RowDuration.label(elapsed: $0, status: status) },
                                     urgentDuration: age.map { RowDuration.isUrgent(elapsed: $0, status: status) } ?? false,
-                                    statusChangedAt: since))
+                                    statusChangedAt: since, unreadChangedAt: stale ? nil : source.statusSince[agent.key]?.unreadChangedAt))
             }
             rows.sort {
                 let order: [DisplayStatus] = [.blocked, .working, .done, .unknown, .idle]

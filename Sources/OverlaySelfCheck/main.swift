@@ -33,6 +33,7 @@ func json(_ agents: [[String: Any]], extra: [String: Any] = [:]) -> Data {
         if let title = agent["terminal_title_stripped"] { terminal["title"] = title }
         if let turn = agent["turn"] { terminal["turn"] = turn }
         if let labels = agent["labels"] { terminal["labels"] = labels }
+        if let records = agent["records"] { terminal["records"] = records }
         return terminal
     }
     return try! JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": 1,
@@ -162,12 +163,21 @@ do {
           && PairActivity.splash.sequence.frames.count == 9
           && PairActivity.steal.sequence.frames.count == 8,
           "multi-frame pair scenes use their anchored progressive keyframes")
-    check(PairActivity.chase.sequence.frames == [.pairChase0, .pairChase1, .pairChase2, .pairChase3]
-          && PairActivity.fetch.sequence.frames == [.pairFetch0, .pairFetch1, .pairFetch2, .pairFetch3]
-          && PairActivity.wrestle.sequence.frames == [.pairWrestle0, .pairWrestle1, .pairWrestle2, .pairWrestle3],
-          "redrawn dynamic pair scenes play their coherent base loops")
+    check(PairActivity.chase.sequence.frames == [
+            .pairChase0, .pairChaseMid0, .pairChase1, .pairChaseMid1,
+            .pairChase2, .pairChaseMid2, .pairChase3, .pairChaseMid3
+          ]
+          && PairActivity.fetch.sequence.frames == [
+            .pairFetch0, .pairFetchMid0, .pairFetch1, .pairFetchMid1,
+            .pairFetch2, .pairFetchMid2, .pairFetch3, .pairFetchMid3
+          ]
+          && PairActivity.wrestle.sequence.frames == [
+            .pairWrestle0, .pairWrestleMid0, .pairWrestle1, .pairWrestleMid1,
+            .pairWrestle2, .pairWrestleMid2, .pairWrestle3, .pairWrestleMid3
+          ],
+          "redrawn dynamic pair scenes play their full 8-frame anchored loops")
     check(!MascotPairAnimation.enterSequence.loop && !MascotPairAnimation.exitSequence.loop
-          && MascotPairAnimation.enterSequence.frames.count == 6
+          && MascotPairAnimation.enterSequence.frames.count == 7
           && MascotPairAnimation.enterSequence.frames.first == .pairEnter0
           && MascotPairAnimation.exitSequence.frames.count == 8
           && MascotPairAnimation.exitSequence.frames.first == .pairExit0
@@ -225,29 +235,36 @@ do {
     for _ in 0..<10 { deferredPair.advance(by: 0.5, visible: false) }
     check(deferredPair.frame(reduceMotion: false) == .pairEnter0,
           "an offscreen scene does not spend its entry frames")
-    deferredPair.advance(by: enterDur * 0.85, visible: true)
+    deferredPair.advance(by: enterDur * 0.88, visible: true)
     check(deferredPair.frame(reduceMotion: false) == .pairEnter3,
           "pair entry resumes from its first visible frames")
     deferredPair.advance(by: enterDur * 0.2, visible: true)
     check(deferredPair.frame(reduceMotion: false) != .pairEnter0
           && deferredPair.activeSequence(reduceMotion: false)?.sequence != MascotPairAnimation.enterSequence,
           "pair activity starts only after its visible entry completes")
-    for early in [0.0, enterDur * 0.12] {
+    let firstBoundary = enterDur / Double(MascotPairAnimation.enterSequence.frames.count)
+    for early in [0.0, enterDur * 0.12, firstBoundary - 1e-7] {
         var cancelledPair = MascotPairAnimation()
         cancelledPair.setActive(true, reduceMotion: false)
         cancelledPair.advance(by: early)
         cancelledPair.advance(by: 2.0, visible: false)
+        check(cancelledPair.frame(reduceMotion: false) == .pairEnter0,
+              "still showing only the original dog immediately before the first boundary")
         cancelledPair.setActive(false, reduceMotion: false)
         check(cancelledPair.frame(reduceMotion: false) == nil && !cancelledPair.needsTicks,
               "cancelling entry before the friend appears does not invent a visible exit")
     }
-    // 0.20 × entry duration is already .pairEnter1 in the 6-frame entry (would have been cancelled by the old 1/4 guard).
-    for afterAppear in [enterDur * 0.20, enterDur * 0.30] {
+    // At and after the first boundary (1/7 of entry duration), the friend is visible so cancellation lets entry finish.
+    for (afterAppear, expected) in [
+        (firstBoundary, MascotFrame.pairEnterMid0),
+        (enterDur * 0.20, MascotFrame.pairEnterMid0),
+        (enterDur * 0.30, MascotFrame.pairEnter1),
+    ] {
         var appearedPair = MascotPairAnimation()
         appearedPair.setActive(true, reduceMotion: false)
         appearedPair.advance(by: afterAppear)
         appearedPair.setActive(false, reduceMotion: false)
-        check(appearedPair.frame(reduceMotion: false) == .pairEnter1,
+        check(appearedPair.frame(reduceMotion: false) == expected,
               "cancelling after the friend appears lets the entry finish")
         appearedPair.advance(by: enterDur - afterAppear + 0.05)
         check(appearedPair.frame(reduceMotion: false) == .pairExit0 && appearedPair.isExiting,
@@ -390,9 +407,10 @@ do {
     }
     check(MascotAnimation.hoverFrame(for: .blocked, pointerInside: true) == nil,
           "STOP wins even while the pointer is over the panel")
-    let stopSet = Set((0..<26).map { MascotAnimation.frame(for: .blocked, elapsed: Double($0) * 0.1, reduceMotion: false) })
-    check(stopSet == Set([.blocked, .blocked1, .blocked2, .blocked3]),
-          "STOP animation loops smoothly through all four STOP poses without work frames")
+    let stopSet = Set((0..<56).map { MascotAnimation.frame(for: .blocked, elapsed: Double($0) * 0.05, reduceMotion: false) })
+    check(stopSet == Set([.blocked, .blocked1, .blocked2, .blockedMid0, .blockedMid1, .blockedMid2, .blockedMid3])
+          && !stopSet.contains(.blocked3),
+          "STOP animation loops smoothly through half-blink and clean blur-free tail wag poses")
     for mood in [MascotMood.sleeping, .unavailable, .celebrating] {
         check(Set((0..<48).map { MascotAnimation.frame(for: mood, elapsed: Double($0) * 0.1, reduceMotion: false) }).count == 1,
               "\(mood) keeps its single state frame")
@@ -767,6 +785,9 @@ do {
     let xdg = home.appendingPathComponent("xdg")
     let resolvedXDG = try OverlayStateDirectory.resolve(home: home.path, xdgStateHome: xdg.path)
     check(resolvedXDG.path == xdg.appendingPathComponent("herdr-status-overlay").path, "respects XDG state home")
+    let emptyOverride = try OverlayStateDirectory.resolve(home: home.path, xdgStateHome: xdg.path, override: "")
+    let emptyEnvironment = try OverlayStateDirectory.resolve(home: home.path, xdgStateHome: "", override: "")
+    check(emptyOverride == resolvedXDG && emptyEnvironment == resolved, "empty state variables use the same fallbacks as the launch scripts")
     let custom = home.appendingPathComponent("custom")
     let saved = Data("saved-standalone-settings".utf8)
     try saved.write(to: copied)
@@ -937,6 +958,7 @@ do {
     check(!trigger.shouldFire(in: views, now: seconds(2.5), enabled: true, panelVisible: true, reduceMotion: false),
           "unchanged completion does not re-fire confetti")
 
+
     // Cooldown suppresses rapid back-to-back completion storms, then allows firing again after cooldown.
     views = confettiSnapshot([agent("p1", "done"), agent("p2", "done")], at: 2.6)
     check(!trigger.shouldFire(in: views, now: seconds(2.6), enabled: true, panelVisible: true, reduceMotion: false),
@@ -970,6 +992,22 @@ do {
     trigger.resetSeen(from: views)
     check(!trigger.shouldFire(in: views, now: seconds(12.2), enabled: true, panelVisible: true, reduceMotion: false),
           "enabling confetti mid-session never replays an existing completion")
+
+    _ = confettiSnapshot([agent("p1", "working")], at: 13)
+    views = confettiSnapshot([agent("p1", "done")], at: 14)
+    check(trigger.shouldFire(in: views, now: seconds(14), enabled: true, panelVisible: true, reduceMotion: false),
+          "completion fires before a named background job starts")
+    var backgroundWork = agent("p1", "done")
+    backgroundWork["records"] = ["overlay/pi-background": ["state": "working"]]
+    views = confettiSnapshot([backgroundWork], at: 14.1)
+    check(views[0].rows[0].completionEventAt == nil, "background work temporarily hides the completion timestamp")
+    check(!trigger.shouldFire(in: views, now: seconds(14.1), enabled: true, panelVisible: true, reduceMotion: false),
+          "background work does not fire confetti")
+    trigger.resetSeen(from: views)
+    views = confettiSnapshot([agent("p1", "done")], at: 15.3)
+    check(views[0].rows[0].completionEventAt == seconds(14), "ending background work restores the original completion timestamp")
+    check(!trigger.shouldFire(in: views, now: seconds(15.3), enabled: true, panelVisible: true, reduceMotion: false),
+          "ending background work outside cooldown does not replay the same completion, even after resetting the baseline")
 
     // Physics sanity: balanced dual bottom-corner cannons, finite trajectories, upward launch, fade-out.
     struct SeededRNG: RandomNumberGenerator {
@@ -1280,6 +1318,15 @@ do {
     staleDoneStore.succeed("local", generation: staleDoneStore.begin("local"), agents: parse([unreadA, doneB]), now: seconds(40))
     check(SectionView.priorityRow(in: staleDoneStore.view(now: seconds(42)))?.key.paneID == "pane-a",
           "a newly unread turn transition outranks an older done pane even if an old completionEventAt lingered")
+
+    // Both rows are already unread; repeated snapshots must not look like a new unread turn.
+    doneB["turn"] = 3
+    staleDoneStore.succeed("local", generation: staleDoneStore.begin("local"), agents: parse([unreadA, doneB]), now: seconds(55))
+    staleDoneStore.succeed("local", generation: staleDoneStore.begin("local"), agents: parse([unreadA, doneB]), now: seconds(56))
+    let newestUnread = SectionView.priorityRow(in: staleDoneStore.view(now: seconds(56)))
+    check(newestUnread?.key.paneID == "pane-b" && newestUnread?.unreadChangedAt == seconds(55)
+          && newestUnread?.statusChangedAt == seconds(30),
+          "new turn on an already-unread row wins without resetting its status duration")
 
     // Missing timestamps fall back deterministically to the first matching row.
     let syntheticSection = SectionView(id: "local", label: "Local", counts: [.done: 2], stale: false, problem: nil, rows: [

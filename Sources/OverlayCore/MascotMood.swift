@@ -28,10 +28,13 @@ public enum MascotMood: Equatable {
 /// One illustrated mascot frame; `resourceName` is the bundled PNG without extension.
 public enum MascotFrame: String, CaseIterable {
     case pairChase0 = "pair-chase-0", pairChase1 = "pair-chase-1", pairChase2 = "pair-chase-2", pairChase3 = "pair-chase-3"
+    case pairChaseMid0 = "pair-chase-mid-0", pairChaseMid1 = "pair-chase-mid-1", pairChaseMid2 = "pair-chase-mid-2", pairChaseMid3 = "pair-chase-mid-3"
     case pairTug0 = "pair-tug-0", pairTug1 = "pair-tug-1", pairTug2 = "pair-tug-2", pairTug3 = "pair-tug-3"
     case pairTugMid0 = "pair-tug-mid-0", pairTugMid1 = "pair-tug-mid-1", pairTugMid2 = "pair-tug-mid-2", pairTugMid3 = "pair-tug-mid-3"
     case pairFetch0 = "pair-fetch-0", pairFetch1 = "pair-fetch-1", pairFetch2 = "pair-fetch-2", pairFetch3 = "pair-fetch-3"
+    case pairFetchMid0 = "pair-fetch-mid-0", pairFetchMid1 = "pair-fetch-mid-1", pairFetchMid2 = "pair-fetch-mid-2", pairFetchMid3 = "pair-fetch-mid-3"
     case pairWrestle0 = "pair-wrestle-0", pairWrestle1 = "pair-wrestle-1", pairWrestle2 = "pair-wrestle-2", pairWrestle3 = "pair-wrestle-3"
+    case pairWrestleMid0 = "pair-wrestle-mid-0", pairWrestleMid1 = "pair-wrestle-mid-1", pairWrestleMid2 = "pair-wrestle-mid-2", pairWrestleMid3 = "pair-wrestle-mid-3"
     case pairHop0 = "pair-hop-0", pairHop1 = "pair-hop-1", pairHop2 = "pair-hop-2", pairHop3 = "pair-hop-3"
     case pairHopMid0 = "pair-hop-mid-0", pairHopMid1 = "pair-hop-mid-1", pairHopMid2 = "pair-hop-mid-2", pairHopMid3 = "pair-hop-mid-3"
     case pairDig0 = "pair-dig-0", pairDig1 = "pair-dig-1", pairDig2 = "pair-dig-2", pairDig3 = "pair-dig-3"
@@ -41,7 +44,7 @@ public enum MascotFrame: String, CaseIterable {
     case pairSteal0 = "pair-steal-0", pairSteal1 = "pair-steal-1", pairSteal2 = "pair-steal-2", pairSteal3 = "pair-steal-3"
     case pairStealMid0 = "pair-steal-mid-0", pairStealMid1 = "pair-steal-mid-1", pairStealMid2 = "pair-steal-mid-2", pairStealMid3 = "pair-steal-mid-3"
     case pairEnter0 = "pair-enter-0", pairEnter1 = "pair-enter-1", pairEnter2 = "pair-enter-2", pairEnter3 = "pair-enter-3"
-    case pairEnterMid1 = "pair-enter-mid-1", pairEnterMid2 = "pair-enter-mid-2"
+    case pairEnterMid0 = "pair-enter-mid-0", pairEnterMid1 = "pair-enter-mid-1", pairEnterMid2 = "pair-enter-mid-2"
     case pairExit0 = "pair-exit-0", pairExit1 = "pair-exit-1", pairExit2 = "pair-exit-2", pairExit3 = "pair-exit-3"
     case pairExitMid0 = "pair-exit-mid-0", pairExitMid1 = "pair-exit-mid-1", pairExitMid2 = "pair-exit-mid-2", pairExitMid3 = "pair-exit-mid-3"
 
@@ -71,6 +74,7 @@ public enum MascotFrame: String, CaseIterable {
     case flip0 = "flip-0", flip1 = "flip-1", flip2 = "flip-2", flip3 = "flip-3"
     case flipMid0 = "flip-mid-0", flipMid1 = "flip-mid-1", flipMid2 = "flip-mid-2", flipMid3 = "flip-mid-3"
     case blocked, blocked1 = "blocked-1", blocked2 = "blocked-2", blocked3 = "blocked-3"
+    case blockedMid0 = "blocked-mid-0", blockedMid1 = "blocked-mid-1", blockedMid2 = "blocked-mid-2", blockedMid3 = "blocked-mid-3"
     case sleeping, celebrating, unavailable, standing
     case pet0 = "pet-0", pet1 = "pet-1", pet2 = "pet-2", pointing, sleepyPeek = "sleepy-peek", holdingBall = "holding-ball"
 
@@ -251,12 +255,15 @@ public enum PairActivity: CaseIterable, Hashable {
     private func makeSequence() -> MascotSequence {
         switch self {
         case .chase:
-            // Dynamic full-stride bounding gallop for both dogs (4 energetic beats @ 7.1 fps).
+            // Dynamic full-stride bounding rotary gallop for both dogs (8 energetic beats @ 9.5 fps).
             return MascotSequence(
-                frames: [.pairChase0, .pairChase1, .pairChase2, .pairChase3],
-                cycleDuration: 0.56,
+                frames: [
+                    .pairChase0, .pairChaseMid0, .pairChase1, .pairChaseMid1,
+                    .pairChase2, .pairChaseMid2, .pairChase3, .pairChaseMid3
+                ],
+                cycleDuration: 0.84,
                 loop: true,
-                activityDuration: 3.92
+                activityDuration: 4.20
             )
         case .tug:
             // Ground-line & hind-paw-locked duo tug-of-war (8 beats @ 7.7 fps).
@@ -270,20 +277,26 @@ public enum PairActivity: CaseIterable, Hashable {
                 activityDuration: 4.16
             )
         case .fetch:
-            // Lively high-arc blue-ball toss, Papillon leap, return bat, and catch (4 beats @ 5.3 fps).
+            // Hind-paw-locked high-arc blue-ball toss, Papillon leap, return bat, and catch (8 beats @ 7.7 fps).
             return MascotSequence(
-                frames: [.pairFetch0, .pairFetch1, .pairFetch2, .pairFetch3],
-                cycleDuration: 0.76,
+                frames: [
+                    .pairFetch0, .pairFetchMid0, .pairFetch1, .pairFetchMid1,
+                    .pairFetch2, .pairFetchMid2, .pairFetch3, .pairFetchMid3
+                ],
+                cycleDuration: 1.04,
                 loop: true,
-                activityDuration: 3.80
+                activityDuration: 4.16
             )
         case .wrestle:
-            // Coherent play-bow, mid-air dodge, joyful belly-roll, and spring-back wrestle (4 beats @ 5.3 fps).
+            // Hind-paw-locked play-bow, mid-air dodge, joyful belly-roll, and spring-back wrestle (8 beats @ 7.7 fps).
             return MascotSequence(
-                frames: [.pairWrestle0, .pairWrestle1, .pairWrestle2, .pairWrestle3],
-                cycleDuration: 0.76,
+                frames: [
+                    .pairWrestle0, .pairWrestleMid0, .pairWrestle1, .pairWrestleMid1,
+                    .pairWrestle2, .pairWrestleMid2, .pairWrestle3, .pairWrestleMid3
+                ],
+                cycleDuration: 1.04,
                 loop: true,
-                activityDuration: 3.80
+                activityDuration: 4.16
             )
         case .hop:
             // Ground-line & hind-paw-locked paw-lift, Papillon hop, and nose-to-nose play-bow (8 beats @ 6.25 fps).
@@ -355,7 +368,10 @@ public struct PairActivityBag {
 /// Drives entry, group activity, and exit smoothly on continuous time without allowing stale pair frames after interruption.
 public struct MascotPairAnimation {
     public static let enterSequence = MascotSequence(
-        frames: [.pairEnter0, .pairEnter1, .pairEnterMid1, .pairEnter2, .pairEnterMid2, .pairEnter3],
+        frames: [
+            .pairEnter0, .pairEnterMid0, .pairEnter1, .pairEnterMid1,
+            .pairEnter2, .pairEnterMid2, .pairEnter3
+        ],
         cycleDuration: 0.84,
         loop: false
     )
@@ -405,7 +421,8 @@ public struct MascotPairAnimation {
         case (true, .solo): state = .entering(0)
         case (true, .still): state = .playing(bag.next(), 0)
         // The opening beat of entry (.pairEnter0) shows only the original dog, so there is no friend to send away yet.
-        case (false, .entering(let elapsed)) where Self.enterSequence.frameIndex(at: elapsed + 1e-6) == 0:
+        // Use the exact same `elapsed` as rendering so cancellation and visible art never disagree at the boundary.
+        case (false, .entering(let elapsed)) where Self.enterSequence.frameIndex(at: elapsed) == 0:
             state = .solo
         case (false, .playing(let activity, let elapsed))
             where Self.isAtCycleBoundary(elapsed, cycle: activity.sequence.cycleDuration):
@@ -532,9 +549,13 @@ public enum MascotAnimation {
     public static let idleFrameInterval = 1.0 / 20.0
 
     public static let blockedSequence = MascotSequence(
-        frames: [.blocked, .blocked1, .blocked, .blocked2, .blocked, .blocked3, .blocked],
-        weights: [1.4, 1.0, 1.2, 0.5, 1.2, 1.0, 1.2],
-        cycleDuration: 2.4,
+        frames: [
+            .blocked, .blocked1, .blocked,
+            .blockedMid0, .blocked2, .blockedMid0, .blocked,
+            .blockedMid1, .blockedMid2, .blockedMid1, .blockedMid3, .blocked
+        ],
+        weights: [1.4, 1.0, 1.0, 0.35, 0.55, 0.35, 1.0, 0.7, 0.7, 0.7, 1.1, 1.15],
+        cycleDuration: 2.8,
         loop: true
     )
 

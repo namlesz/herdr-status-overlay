@@ -544,6 +544,30 @@ do {
     }
 }
 
+// 9. BLOCKED: Anchor planted hind paws across blocked + extra half-blink & clean tail-wag frames.
+do {
+    let refImg = frameMap["blocked"]!
+    let refAll = opaqueStats(rgba(refImg))
+    let targetBottom = refAll.box.maxY
+    let map: ([UInt8]) -> [Float] = { pawsAnchorMap($0, yMin: 365, xMax: 420) }
+    let ref = map(rgba(refImg))
+    for i in 1..<4 {
+        let name = "blocked-\(i)"
+        let pre = alignRegionBottom(frameMap[name]!, to: targetBottom, targetCx: refAll.cx)
+        let locked = lockAnchor(candidate: pre, to: ref, yStart: 365, yEnd: 498, featureMap: map)
+        store(name, alignRegionBottom(locked, to: targetBottom))
+    }
+    let rawMid = cutExtraSheet("blocked-extra-sheet")
+    let avgMidArea = rawMid.map { opaqueStats(rgba($0)).area }.reduce(0, +) / Double(rawMid.count)
+    let boost = min(1.08, max(0.92, sqrt(refAll.area / max(1, avgMidArea))))
+    for (idx, img) in rawMid.enumerated() {
+        let scaled = abs(boost - 1.0) < 0.015 ? img : transformClamped(img, scale: boost)
+        let pre = alignRegionBottom(scaled, to: targetBottom, targetCx: refAll.cx)
+        let locked = lockAnchor(candidate: pre, to: ref, yStart: 365, yEnd: 498, featureMap: map)
+        store("blocked-mid-\(idx)", alignRegionBottom(locked, to: targetBottom))
+    }
+}
+
 // Pair scenes use their own shared scale; extra sheets and anchor-locking match the base pair scale.
 let pairLoaded = Dictionary(uniqueKeysWithValues: Set(pairGroups.map(\.sheet)).map { ($0, rgba(load($0))) })
 let pairKeyed = pairGroups.map { group in
@@ -594,19 +618,23 @@ func cutExtraPairCells(_ sheet: String, cells: [(Int, Int)] = [(0, 0), (1, 0), (
     return raw.map { abs(boost - 1.0) < 0.015 ? $0 : transformClamped($0, scale: boost) }
 }
 
-// Pair 1. PAIR-CHASE: Align all 4 dynamic gallop frames along a smooth horizontal center & bounding arc.
+// Pair 1. PAIR-CHASE: Align all 8 dynamic gallop frames along a smooth horizontal center & bounding arc.
 do {
     let baseNames = (0..<4).map { "pair-chase-\($0)" }
     let baseStats = baseNames.map { opaqueStats(rgba(frameMap[$0]!)) }
     let targetCy = baseStats.map(\.cy).reduce(0, +) / Double(baseStats.count)
-    let arcOffsets: [(String, Double)] = [
-        ("pair-chase-0", -8.0),
-        ("pair-chase-1", +4.0),
-        ("pair-chase-2", +6.0),
-        ("pair-chase-3", -2.0),
+    let mids = cutExtraPairCells("pair-chase-extra-sheet", matchBaseNames: baseNames)
+    let arcOffsets: [(String, CGImage, Double)] = [
+        ("pair-chase-0",     frameMap["pair-chase-0"]!, -8.0),
+        ("pair-chase-mid-0", mids[0],                   -2.0),
+        ("pair-chase-1",     frameMap["pair-chase-1"]!, +4.0),
+        ("pair-chase-mid-1", mids[1],                   +7.0),
+        ("pair-chase-2",     frameMap["pair-chase-2"]!, +6.0),
+        ("pair-chase-mid-2", mids[2],                   +2.0),
+        ("pair-chase-3",     frameMap["pair-chase-3"]!, -2.0),
+        ("pair-chase-mid-3", mids[3],                   -6.0),
     ]
-    for (name, dy) in arcOffsets {
-        let img = frameMap[name]!
+    for (name, img, dy) in arcOffsets {
         let st = opaqueStats(rgba(img))
         store(name, transformClamped(img, scale: 1.0, dx: 256.0 - st.cx, dyTopDown: (targetCy + dy) - st.cy))
     }
@@ -634,8 +662,9 @@ do {
     }
 }
 
-// Pair 3. PAIR-FETCH: Anchor the dynamic ball-toss & leap frames strictly to the left cream dog's planted hind paws.
+// Pair 3. PAIR-FETCH: Anchor all 8 dynamic ball-toss & leap frames strictly to the left cream dog's planted hind paws.
 do {
+    let baseNames = (0..<4).map { "pair-fetch-\($0)" }
     let refSt = opaqueStatsInRegion(rgba(frameMap["pair-fetch-0"]!), xMax: 165)
     let targetBottom = max(476, refSt.box.maxY)
     let map: ([UInt8]) -> [Float] = { pawsAnchorMap($0, yMin: 350, xMax: 165) }
@@ -648,6 +677,11 @@ do {
         let pre = alignRegionBottom(frameMap[name]!, to: targetBottom, xMax: 165, targetCx: refLeftCx)
         let locked = lockAnchor(candidate: pre, to: ref, yStart: 350, yEnd: 495, featureMap: map)
         store(name, alignRegionBottom(locked, to: targetBottom, xMax: 165))
+    }
+    for (idx, img) in cutExtraPairCells("pair-fetch-extra-sheet", matchBaseNames: baseNames).enumerated() {
+        let pre = alignRegionBottom(img, to: targetBottom, xMax: 165, targetCx: refLeftCx)
+        let locked = lockAnchor(candidate: pre, to: ref, yStart: 350, yEnd: 495, featureMap: map)
+        store("pair-fetch-mid-\(idx)", alignRegionBottom(locked, to: targetBottom, xMax: 165))
     }
 }
 
@@ -662,10 +696,11 @@ func clearLowerLeftBleed(_ img: CGImage, xCut: Int, yStart: Int) -> CGImage {
     return image(pixels, width: img.width, height: img.height)
 }
 
-// Pair 4. PAIR-WRESTLE: Normalize cell 0's slightly larger scale to match cells 1..3, then anchor to left hind paws.
+// Pair 4. PAIR-WRESTLE: Normalize cell 0's slightly larger scale to match cells 1..3, then anchor all 8 frames to left hind paws.
 // Keep targetBottom at 460 so low front/belly-roll paws stay well above the 6 px bottom margin and never clamp the anchor.
 do {
-    let otherAvgArea = (1..<4).map { opaqueStats(rgba(frameMap["pair-wrestle-\($0)"]!)).area }.reduce(0, +) / 3.0
+    let normalizedBaseNames = ["pair-wrestle-1", "pair-wrestle-2", "pair-wrestle-3"]
+    let otherAvgArea = normalizedBaseNames.map { opaqueStats(rgba(frameMap[$0]!)).area }.reduce(0, +) / 3.0
     let w0Area = opaqueStats(rgba(frameMap["pair-wrestle-0"]!)).area
     let w0Boost = min(1.0, max(0.86, sqrt(otherAvgArea / max(1, w0Area))))
     let scaled0 = abs(w0Boost - 1.0) < 0.02 ? frameMap["pair-wrestle-0"]! : transformClamped(frameMap["pair-wrestle-0"]!, scale: w0Boost)
@@ -681,6 +716,11 @@ do {
         let pre = alignRegionBottom(frameMap[name]!, to: targetBottom, xMax: 165, targetCx: refLeftCx)
         let locked = lockAnchor(candidate: pre, to: ref, yStart: 340, yEnd: 495, featureMap: map)
         store(name, alignRegionBottom(locked, to: targetBottom, xMax: 165))
+    }
+    for (idx, img) in cutExtraPairCells("pair-wrestle-extra-sheet", matchBaseNames: normalizedBaseNames).enumerated() {
+        let pre = alignRegionBottom(img, to: targetBottom, xMax: 165, targetCx: refLeftCx)
+        let locked = lockAnchor(candidate: pre, to: ref, yStart: 340, yEnd: 495, featureMap: map)
+        store("pair-wrestle-mid-\(idx)", alignRegionBottom(locked, to: targetBottom, xMax: 165))
     }
 }
 
@@ -773,8 +813,9 @@ do {
         let pre = alignRegionBottom(frameMap[name]!, to: enterLeftSt.box.maxY, xMax: 280, targetCx: enterLeftSt.cx)
         store(name, lockAnchor(candidate: pre, to: enterRef, yStart: 340, yEnd: 495, featureMap: enterMap))
     }
-    // Use the two crisp unclipped entering midpoints (TR mid-bound, BL deceleration) from pair-enter-extra-sheet.
+    // Use all three crisp unclipped entering midpoints (TL arrival, TR mid-bound, BL deceleration) from pair-enter-extra-sheet.
     let enterExtraCells: [(String, (Int, Int))] = [
+        ("pair-enter-mid-0", (0, 0)),
         ("pair-enter-mid-1", (1, 0)),
         ("pair-enter-mid-2", (0, 1)),
     ]
@@ -806,14 +847,15 @@ do {
 }
 
 // Register the complete scenes on the stair edges, not the moving dog's bounding box.
-let stairsLandmarks: [(direction: String, cells: [(left: Double, right: Double, top: Double, base: Double)])] = [
-    ("climb", [(40, 506, 233, 506), (36, 506, 233, 506), (37, 506, 201, 485), (36, 506, 201, 485)]),
-    ("descend", [(48, 508, 249, 508), (48, 508, 249, 508), (36, 508, 232, 508), (36, 508, 232, 508)]),
+let stairsLandmarks: [(sheet: String, prefix: String, cells: [(left: Double, right: Double, top: Double, base: Double)])] = [
+    ("stairs-climb-sheet", "stairs-climb", [(40, 506, 233, 506), (36, 506, 233, 506), (37, 506, 201, 485), (36, 506, 201, 485)]),
+    ("stairs-descend-sheet", "stairs-descend", [(48, 508, 249, 508), (48, 508, 249, 508), (36, 508, 232, 508), (36, 508, 232, 508)]),
+    ("stairs-descend-extra-sheet", "stairs-descend-mid", [(82, 468, 250, 469), (82, 468, 250, 469), (72, 468, 236, 470), (72, 468, 236, 470)]),
 ]
 for scene in stairsLandmarks {
-    let pixels = rgba(load("stairs-\(scene.direction)-sheet"))
+    let pixels = rgba(load(scene.sheet))
     for (index, cellEdges) in scene.cells.enumerated() {
-        let frame = key(pixels, sheetName: "stairs-\(scene.direction)-sheet", column: index % 2, row: index / 2)
+        let frame = key(pixels, sheetName: scene.sheet, column: index % 2, row: index / 2)
         let scaleX = 440 / (cellEdges.right - cellEdges.left)
         let scaleY = 259 / (cellEdges.base - cellEdges.top)
         let target = context(width: canvas, height: canvas)
@@ -821,7 +863,7 @@ for scene in stairsLandmarks {
             x: 47 - cellEdges.left * scaleX,
             y: 28 - (Double(cell) - cellEdges.base) * scaleY,
             width: Double(cell) * scaleX, height: Double(cell) * scaleY))
-        store("stairs-\(scene.direction)-\(index)", target.makeImage()!)
+        store("\(scene.prefix)-\(index)", target.makeImage()!)
     }
 }
 

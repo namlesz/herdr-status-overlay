@@ -181,11 +181,24 @@ enum AutoHideStairs: CaseIterable {
 
     var duration: TimeInterval { self == .leaving ? 1.2 : 0.48 }
     var frameNames: [String] {
-        let direction = self == .leaving ? "climb" : "descend"
-        return (0..<4).map { "stairs-\(direction)-\($0)" }
+        switch self {
+        case .leaving:
+            return (0..<4).map { "stairs-climb-\($0)" }
+        case .returning:
+            return [
+                "stairs-descend-0", "stairs-descend-mid-0", "stairs-descend-1", "stairs-descend-mid-1",
+                "stairs-descend-2", "stairs-descend-mid-2", "stairs-descend-mid-3", "stairs-descend-3",
+            ]
+        }
     }
 
-    func frameIndex(at progress: CGFloat) -> Int { min(3, Int(progress * 4)) }
+    func frameIndex(at progress: CGFloat) -> Int {
+        let count = frameNames.count
+        guard count > 0 else { return 0 }
+        guard progress.isFinite else { return progress == .infinity ? count - 1 : 0 }
+        let clamped = min(1, max(0, progress))
+        return min(count - 1, Int(clamped * CGFloat(count)))
+    }
 }
 
 private final class DogView: NSView {
@@ -562,6 +575,11 @@ private final class ClickableRow: NSStackView {
     override func mouseUp(with event: NSEvent) {
         if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick?() }
     }
+    override func accessibilityPerformPress() -> Bool {
+        guard let onClick else { return false }
+        onClick()
+        return true
+    }
     override func menu(for event: NSEvent) -> NSMenu? { onContextMenu?() }
 
     override func updateTrackingAreas() {
@@ -746,6 +764,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     private let scrollOverflow = ScrollOverflowView()
     private let stack = NSStackView()
     private let stateFile: URL
+    private let canSaveState: Bool
     private var state: PanelState
     private var rendered: [SectionView]?
     private var sectionCards: [String: NSStackView] = [:]
@@ -802,7 +821,21 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     init(stateFile: URL) {
         self.stateFile = stateFile
-        state = (try? JSONDecoder().decode(PanelState.self, from: Data(contentsOf: stateFile))) ?? PanelState()
+        do {
+            state = try JSONDecoder().decode(PanelState.self, from: Data(contentsOf: stateFile))
+            canSaveState = !state.hasUnsupportedDirection
+            if !canSaveState {
+                NSLog("Herdr Status Overlay: unsupported panel direction in %@; settings will not be saved this session", stateFile.path)
+            }
+        } catch CocoaError.fileReadNoSuchFile {
+            state = PanelState()
+            canSaveState = true
+        } catch {
+            state = PanelState()
+            canSaveState = false
+            NSLog("Herdr Status Overlay: could not read %@; settings will not be saved this session: %@",
+                  stateFile.path, String(describing: error))
+        }
         panel = OverlayPanel(contentRect: NSRect(x: 0, y: 0, width: Self.width, height: 120),
                              styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         super.init()
@@ -1055,6 +1088,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     }
 
     func saveState() {
+        guard canSaveState else { return }
         guard let data = try? JSONEncoder().encode(state) else { return }
         try? data.write(to: stateFile, options: .atomic)
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: stateFile.path)
@@ -1898,6 +1932,10 @@ final class PanelController: NSObject, NSWindowDelegate {
         line.spacing = 6
         let details = ClickableRow(views: [line])
         details.toolTip = rowToolTip(row)
+        details.setAccessibilityElement(true)
+        details.setAccessibilityRole(.button)
+        details.setAccessibilityLabel(rowAccessibilityLabel(row, stale: stale))
+        details.setAccessibilityHelp("Open in Herdr")
         details.onClick = { [weak self] in self?.onSelect?(row) }
         details.onContextMenu = { [weak self] in self?.contextMenuProvider?() }
         details.setBlockedAccent(row.status == .blocked && !stale)
@@ -1913,6 +1951,10 @@ final class PanelController: NSObject, NSWindowDelegate {
         return details
     }
 
+    private func rowAccessibilityLabel(_ row: RowView, stale: Bool) -> String {
+        [row.label, row.place, statusName(row.status), row.statusDuration, rowDetail(row), stale ? "stale data" : nil]
+            .compactMap { $0 }.joined(separator: ", ")
+    }
     private func rowToolTip(_ row: RowView) -> String {
         let age = row.statusDuration.map { " (\($0))" } ?? ""
         return "\(row.label) · \(row.place ?? "—") — \(statusName(row.status))\(age). Click to open."
@@ -1934,6 +1976,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     }
 
     private func updateRow(_ details: ClickableRow, row: RowView, stale: Bool, previous: RowView?, previousStale: Bool?) {
+        details.setAccessibilityLabel(rowAccessibilityLabel(row, stale: stale))
         let line = details.arrangedSubviews[0] as! NSStackView
         let icon = line.arrangedSubviews[0] as! NSImageView
         let name = line.arrangedSubviews[1] as! NSTextField

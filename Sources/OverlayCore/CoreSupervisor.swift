@@ -37,8 +37,8 @@ public final class CoreSupervisor {
             }
             process.waitUntilExit()
             clear(process)
-            // Exit 2 means startup failed before the UI was ready; a clean Quit must not relaunch.
-            if process.terminationReason == .exit && process.terminationStatus == 2 {
+            // A clean Quit must not relaunch; startup failures and crashes get a delayed retry.
+            if process.terminationReason != .exit || process.terminationStatus != 0 {
                 Thread.sleep(forTimeInterval: pollInterval)
             } else {
                 lastPID = pid

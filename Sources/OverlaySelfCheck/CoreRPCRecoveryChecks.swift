@@ -29,6 +29,18 @@ private func rpcServe(_ fd: Int32, serverPID: Int = Int(getpid()), stopAfterStat
 func checkCoreRPCRecovery() {
     do {
         let path = socketPath()
+        guard let listener = fakeCoreListener(path: path) else { check(false, "creates socket for empty XDG_STATE_HOME"); return }
+        defer { close(listener); unlink(path) }
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let directory = home.appendingPathComponent(".local/state/herdr-core/default")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data(path.utf8).write(to: directory.appendingPathComponent("core.lock"))
+        check(CoreRPCClient(environment: ["HOME": home.path, "XDG_STATE_HOME": ""])?.socketPath == path,
+              "empty XDG_STATE_HOME finds the core socket in the default state directory")
+    } catch { check(false, "empty XDG_STATE_HOME fixture: \(error)") }
+    do {
+        let path = socketPath()
         guard let listener = fakeCoreListener(path: path) else { check(false, "creates delayed reconnect socket"); return }
         defer { unlink(path) }
         DispatchQueue.global().async {
