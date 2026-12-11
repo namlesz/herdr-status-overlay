@@ -322,6 +322,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 dotColor = .systemBlue
             } else if (counts[.done] ?? 0) > 0 {
                 dotColor = .systemGreen
+            } else if latestMRSnapshot.isStale {
+                dotColor = .systemGray
             } else if latestMRSnapshot.blockingCount > 0 {
                 dotColor = .systemOrange
             } else if latestMRSnapshot.readyCount > 0 {
@@ -333,7 +335,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             dotColor = latestSections.isEmpty ? nil : .systemGray
             if !latestSections.isEmpty { summaryParts.append("unavailable") }
         }
-        if latestMRSnapshot.totalCount > 0 {
+        if latestMRSnapshot.isStale {
+            summaryParts.append("MR stale")
+        } else if latestMRSnapshot.totalCount > 0 {
             let n = latestMRSnapshot.totalCount
             summaryParts.append(n == 1 ? "1 MR" : "\(n) MRs")
         }

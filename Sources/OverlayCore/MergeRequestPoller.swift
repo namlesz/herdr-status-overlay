@@ -39,11 +39,13 @@ public final class MergeRequestPoller {
         self.stateFile = stateFile
         self.clock = clock
         var limits = RunLimits()
-        limits.timeout = Double(config.timeoutSeconds)
+        // Leave local margin above `hc exec --timeout` so hc can return its remote timeout cleanly.
+        limits.timeout = Double(config.timeoutSeconds) + (config.machine == nil ? 0 : 5)
         limits.maxStdout = MergeRequestParser.maxBytes
         let processRunner = ProcessRunner(limits: limits)
+        let childEnv = config.resolvedEnvironment(base: environment)
         self.runner = processRunner
-        self.runCommand = runCommand ?? { processRunner.run($0) }
+        self.runCommand = runCommand ?? { processRunner.run($0, environment: childEnv) }
 
         let persisted = stateFile.map { MergeRequestTracker.loadPersisted(from: $0) } ?? .init()
         self.tracker = MergeRequestTracker(persisted: persisted, notifyOnReady: config.notifyOnReady)
@@ -115,7 +117,7 @@ public final class MergeRequestPoller {
 
     public func dismiss(id: String, fingerprint: String? = nil) {
         condition.lock()
-        if tracker.dismiss(id: id, fingerprint: fingerprint) {
+        if isTargetReadyLocked(), tracker.dismiss(id: id, fingerprint: fingerprint) {
             persistLocked()
             let next = MergeRequestSnapshot(
                 state: currentSnapshot.state,
@@ -131,7 +133,7 @@ public final class MergeRequestPoller {
 
     public func clearDismissed() {
         condition.lock()
-        if tracker.clearDismissed() {
+        if isTargetReadyLocked(), tracker.clearDismissed() {
             persistLocked()
             let next = MergeRequestSnapshot(
                 state: currentSnapshot.state,

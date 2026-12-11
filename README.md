@@ -29,13 +29,13 @@ pi -e /absolute/path/to/herdr-status-overlay/integrations/pi-background-overlay.
 
 If your corporate GitLab lives behind a VPN on a remote Windows machine connected to Herdr, you can enable a lightweight watcher for open Merge Requests **created by you** (`scope=created_by_me`). The GitLab token stays on the Windows machine; the overlay polls it periodically via `hc exec --on <machine>` only while that machine is `connected` in Herdr.
 
-1. Copy [`integrations/gitlab-mr-check.ps1`](integrations/gitlab-mr-check.ps1) (zero-dependency PowerShell 5.1/7+, inherits Windows corporate CA certificates) — or [`integrations/gitlab-mr-check.mjs`](integrations/gitlab-mr-check.mjs) if Node.js is preferred — to the Windows machine (you can push it directly over Herdr):
+1. Copy [`integrations/gitlab-mr-check.ps1`](integrations/gitlab-mr-check.ps1) (zero-dependency PowerShell 5.1/7+, inherits Windows corporate CA certificates) to the Windows machine (you can push it directly over Herdr):
 
 ```sh
 hc file write --on <machine> C:/Users/<user>/.herdr/gitlab-mr-check.ps1 < integrations/gitlab-mr-check.ps1
 ```
 
-2. On Windows, authenticate with `glab auth login` (auto-detected per host) or set `GITLAB_TOKEN` (read-only `read_api` scope is enough). Both scripts require `https://` and block HTTP redirects so `PRIVATE-TOKEN` is never sent off-origin. Verify with a dry run:
+2. On Windows, authenticate with `glab auth login` (auto-detected per host) or set `GITLAB_TOKEN` (read-only `read_api` scope is enough). The script requires `https://` and blocks HTTP redirects so `PRIVATE-TOKEN` is never sent off-origin. Verify with a dry run:
 
 ```sh
 hc exec --on <machine> -- powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:/Users/<user>/.herdr/gitlab-mr-check.ps1 -GitLabUrl https://gitlab.company.local
@@ -75,6 +75,6 @@ When no agents are working or blocked, the dog holds a blue ball while Herdr rep
 
 ## Local checks and art
 
-Run `sh scripts/check-overlay.sh` (requires Node.js for the Pi and GitLab MR checks).
+Run `sh scripts/check-overlay.sh` (requires Node.js for the Pi check).
 
 Regenerate mascot frames with `swift scripts/prepare-dog-assets.swift`. Use the approved references in [`Art/dog`](Art/dog), and review `.build/dog-contact-sheet.png` on both backgrounds after art changes.

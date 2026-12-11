@@ -878,6 +878,19 @@ struct OverlayLayoutCheck {
         require(dismissedID == "42!142" && dismissedFP == mrItems[0].fingerprint,
                 "clicking an MR row invokes onDismissMR with its ID and current fingerprint")
 
+        // Stale MR error snapshot marks both expanded card and compact badge stale rather than fresh ready.
+        controller.renderMergeRequests(MergeRequestSnapshot(state: .error("MR check timed out"), items: mrItems))
+        root.layoutSubtreeIfNeeded()
+        let staleMRCard = Mirror(reflecting: controller).children.first { $0.label == "mrCard" }!.value as? NSStackView
+        let staleHeader = (staleMRCard?.arrangedSubviews.first as? NSStackView)?.arrangedSubviews.first as? NSTextField
+        require(staleHeader?.stringValue == "Merge Requests — stale data",
+                "failed MR poll marks expanded Merge Requests card as stale")
+        controller.setAutoHide(true)
+        root.layoutSubtreeIfNeeded()
+        require(badge(in: controller)?.toolTip?.contains("stale") == true,
+                "failed MR poll marks compact MR badge tooltip as stale")
+        controller.setAutoHide(false)
+
         controller.renderMergeRequests(MergeRequestSnapshot(state: .ok, items: []))
         root.layoutSubtreeIfNeeded()
         let clearedMRCard = Mirror(reflecting: controller).children.first { $0.label == "mrCard" }!.value as? NSStackView

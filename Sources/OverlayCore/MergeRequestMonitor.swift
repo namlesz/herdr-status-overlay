@@ -99,6 +99,10 @@ public struct MergeRequestSnapshot: Equatable {
     public static let disabled = MergeRequestSnapshot(state: .disabled)
 
     public var isEnabled: Bool { state != .disabled }
+    public var isStale: Bool {
+        if case .error = state { return true }
+        return false
+    }
     public var totalCount: Int { items.count }
     public var blockingCount: Int { items.filter(\.isBlocking).count }
     public var readyCount: Int { items.filter(\.isReadyToMerge).count }
@@ -286,11 +290,21 @@ public struct MergeRequestConfig: Equatable {
     public func resolvedArguments(environment: [String: String] = ProcessInfo.processInfo.environment) -> [String] {
         if let machine {
             let hc = Self.resolveHCPath(override: hcBinPath, environment: environment)
-            return hc + ["exec", "--on", machine, "--"] + command
+            return hc + ["exec", "--on", machine, "--timeout", String(timeoutSeconds), "--"] + command
         }
         guard let first = command.first else { return [] }
         if first.hasPrefix("/") { return command }
         return ["/usr/bin/env"] + command
+    }
+
+    /// Child environment for `hc exec`, pinning `HC_SOCKET` to the observed overlay socket override when set.
+    public func resolvedEnvironment(base: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
+        var env = base
+        if machine != nil,
+           let socketOverride = base["HERDR_OVERLAY_SOCKET_PATH"], !socketOverride.isEmpty {
+            env["HC_SOCKET"] = socketOverride
+        }
+        return env
     }
 
     private static func resolveHCPath(override: String?, environment: [String: String]) -> [String] {
@@ -324,8 +338,9 @@ public enum MergeRequestParser {
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw MergeRequestParseError.malformed
         }
-        if let version = root["version"] as? Int, version != 1 {
-            throw MergeRequestParseError.unsupportedVersion
+        if let rawVersion = root["version"] {
+            guard let version = exactInt(rawVersion) else { throw MergeRequestParseError.malformed }
+            guard version == 1 else { throw MergeRequestParseError.unsupportedVersion }
         }
         guard let list = root["merge_requests"] as? [[String: Any]] else {
             throw MergeRequestParseError.malformed
@@ -335,7 +350,7 @@ public enum MergeRequestParser {
         var seen = Set<String>()
         var parsed: [MergeRequestAttention] = []
         for entry in list {
-            guard let iid = intValue(entry["iid"]), iid > 0,
+            guard let iid = exactInt(entry["iid"]), iid > 0,
                   let rawRepo = entry["repo"] as? String,
                   let rawReasons = entry["reasons"] as? [String] else {
                 throw MergeRequestParseError.malformed
@@ -353,7 +368,10 @@ public enum MergeRequestParser {
             reasons.sort { $0.sortRank < $1.sortRank }
 
             let id: String
-            if let projectID = intValue(entry["project_id"]) {
+            if let rawProjectID = entry["project_id"], !(rawProjectID is NSNull) {
+                guard let projectID = exactInt(rawProjectID), projectID > 0 else {
+                    throw MergeRequestParseError.malformed
+                }
                 id = "\(projectID)!\(iid)"
             } else if let explicitID = entry["id"] as? String, !Text.label(explicitID).isEmpty {
                 id = Text.label(explicitID)
@@ -387,10 +405,13 @@ public enum MergeRequestParser {
         }
     }
 
-    private static func intValue(_ value: Any?) -> Int? {
+    private static func exactInt(_ value: Any?) -> Int? {
         guard let number = value as? NSNumber,
-              CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
-        return number.intValue
+              CFGetTypeID(number) != CFBooleanGetTypeID(),
+              !CFNumberIsFloatType(number) else { return nil }
+        let kind = String(cString: number.objCType)
+        guard ["q", "Q", "i", "I", "l", "L", "s", "S"].contains(kind) else { return nil }
+        return Int(number.int64Value)
     }
 }
 

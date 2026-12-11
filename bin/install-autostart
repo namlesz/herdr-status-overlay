@@ -25,7 +25,8 @@ job = {
     "StandardErrorPath": state + "/supervisor.log",
     "EnvironmentVariables": {key: os.environ[key] for key in (
         "HOME", "PATH", "XDG_STATE_HOME", "HC_SESSION", "HERDR_OVERLAY_SOCKET_PATH",
-        "HERDR_APP_HOME", "HERDR_APP_BIN_PATH", "HERDR_OVERLAY_STATE_DIR"
+        "HERDR_APP_HOME", "HERDR_APP_BIN_PATH", "HERDR_OVERLAY_STATE_DIR",
+        "HERDR_OVERLAY_MR_CONFIG_PATH", "HERDR_HC_BIN_PATH"
     ) if key in os.environ},
 }
 with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "wb") as f:

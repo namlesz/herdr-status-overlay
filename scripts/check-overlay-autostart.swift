@@ -46,6 +46,7 @@ func run(_ name: String, bootstrapStatus: String = "0") -> Int32 {
     process.environment = ["HOME": home.path, "PATH": fakeBin.path + ":/usr/bin:/bin", "XDG_STATE_HOME": xdg.path,
                            "HC_SESSION": "session one", "HERDR_OVERLAY_SOCKET_PATH": "/tmp/fake socket.sock",
                            "HERDR_APP_HOME": "/tmp/app home", "HERDR_APP_BIN_PATH": "/tmp/herdr-app",
+                           "HERDR_OVERLAY_MR_CONFIG_PATH": "/tmp/mr config.json", "HERDR_HC_BIN_PATH": "/tmp/hc bin",
                            "FAKE_LAUNCHCTL_LOG": log.path, "FAKE_BOOTSTRAP_STATUS": bootstrapStatus,
                            "FAKE_UNINSTALLER": repo.appendingPathComponent("bin/uninstall-autostart").path]
     process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
@@ -76,7 +77,8 @@ let args = job["ProgramArguments"] as! [String]
 let env = job["EnvironmentVariables"] as! [String: String]
 precondition(job["Label"] as? String == "dev.herdr.status-overlay" && args == [helper.path, "--watch-core"], "plist safely records exact helper and supervisor mode")
 precondition(job["StandardOutPath"] as? String == xdg.appendingPathComponent("herdr-status-overlay/supervisor.log").path, "uses XDG state path")
-for key in ["HOME", "PATH", "XDG_STATE_HOME", "HC_SESSION", "HERDR_OVERLAY_SOCKET_PATH", "HERDR_APP_HOME", "HERDR_APP_BIN_PATH"] {
+for key in ["HOME", "PATH", "XDG_STATE_HOME", "HC_SESSION", "HERDR_OVERLAY_SOCKET_PATH",
+            "HERDR_APP_HOME", "HERDR_APP_BIN_PATH", "HERDR_OVERLAY_MR_CONFIG_PATH", "HERDR_HC_BIN_PATH"] {
     precondition(env[key] != nil, "preserves launch environment \(key)")
 }
 precondition(env["HC_SESSION"] == "session one" && env["HERDR_OVERLAY_SOCKET_PATH"] == "/tmp/fake socket.sock", "preserves values containing spaces")

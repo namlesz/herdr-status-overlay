@@ -37,10 +37,13 @@ func checkMergeRequestMonitor() {
             check(cfg.pollIntervalSeconds == 30, "poll interval clamped to minimum 30s to avoid GitLab API spam")
             check(cfg.timeoutSeconds == 120, "timeout clamped to max 120s")
             check(cfg.resolvedArguments(environment: [:]) == [
-                "/opt/bin/hc", "exec", "--on", "work-win", "--",
+                "/opt/bin/hc", "exec", "--on", "work-win", "--timeout", "120", "--",
                 "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                 "C:/Users/adam/herdr/gitlab-mr-check.ps1", "-GitLabUrl", "https://gitlab.corp.local"
-            ], "PowerShell scriptPath resolves to hc exec --on <machine> invocation")
+            ], "PowerShell scriptPath resolves to hc exec --on <machine> --timeout <N> invocation")
+            let childEnv = cfg.resolvedEnvironment(base: ["HERDR_OVERLAY_SOCKET_PATH": "/tmp/custom-core.sock"])
+            check(childEnv["HC_SOCKET"] == "/tmp/custom-core.sock",
+                  "hc exec environment pins HC_SOCKET to HERDR_OVERLAY_SOCKET_PATH when set")
         } else {
             check(false, "valid PowerShell config parses cleanly")
         }
@@ -105,6 +108,21 @@ func checkMergeRequestMonitor() {
             check(error == .unsupportedVersion, "unsupported version rejected")
         } catch {
             check(false, "unsupported version rejected")
+        }
+
+        for badJSON in [
+            #"{"version":"2","merge_requests":[]}"#,
+            #"{"version":1,"merge_requests":[{"iid":1.5,"repo":"r","reasons":["comment"]}]}"#,
+            #"{"version":1,"merge_requests":[{"project_id":2.5,"iid":10,"repo":"r","reasons":["comment"]}]}"#
+        ] {
+            do {
+                _ = try MergeRequestParser.parse(Data(badJSON.utf8))
+                check(false, "invalid version/fractional ID rejected: \(badJSON)")
+            } catch let error as MergeRequestParseError {
+                check(error == .malformed, "invalid version/fractional ID rejected as malformed")
+            } catch {
+                check(false, "invalid version/fractional ID rejected as malformed")
+            }
         }
     }
 
@@ -233,18 +251,26 @@ func checkMergeRequestMonitor() {
         let firstArgv = invocations.first
         let firstNotify = deliveredNotifications.first?.first
         lock.unlock()
-        check(firstArgv == ["/fake/hc", "exec", "--on", "work-win", "--", "fake-mr-check"],
-              "poller invokes hc exec --on <machine> -- <command>")
+        check(firstArgv == ["/fake/hc", "exec", "--on", "work-win", "--timeout", "5", "--", "fake-mr-check"],
+              "poller invokes hc exec --on <machine> --timeout <N> -- <command>")
         check(firstNotify?.title == "Merge Request !305 needs attention" && firstNotify?.subtitle == "billing",
               "notification payload matches parsed MR")
 
-        poller.dismiss(id: "5!305", fingerprint: poller.snapshot().items.first?.fingerprint)
-        check(poller.snapshot().totalCount == 0 && poller.snapshot().dismissedCount == 1,
-              "poller dismiss updates snapshot immediately")
-
+        let itemFP = poller.snapshot().items.first?.fingerprint
+        // Disconnect before dismissal must NOT republish offline rows under waitingForMachine.
         poller.updateMachineAvailability(MachineAvailability(known: ["work-win"], connected: []))
         check(poller.snapshot().state == .waitingForMachine("work-win") && poller.snapshot().totalCount == 0,
               "disconnecting remote machine returns snapshot to waitingForMachine")
+        poller.dismiss(id: "5!305", fingerprint: itemFP)
+        check(poller.snapshot().state == .waitingForMachine("work-win") && poller.snapshot().totalCount == 0,
+              "dismissing after disconnect never republishes offline MR rows")
+
+        // Reconnect, wait for poll, then dismiss cleanly while connected.
+        poller.updateMachineAvailability(MachineAvailability(known: ["work-win"], connected: ["work-win"]))
+        check(gotPoll.wait(timeout: .now() + 2) == .success, "reconnect triggers immediate poll")
+        poller.dismiss(id: "5!305", fingerprint: poller.snapshot().items.first?.fingerprint)
+        check(poller.snapshot().totalCount == 0 && poller.snapshot().dismissedCount == 1,
+              "poller dismiss updates snapshot immediately")
 
         poller.stop()
         check(poller.drain(timeout: 2), "poller drains cleanly on stop")

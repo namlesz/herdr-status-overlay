@@ -1135,10 +1135,11 @@ final class PanelController: NSObject, NSWindowDelegate {
         let sameVisibleUI: Bool
         if compact {
             sameVisibleUI = previous.totalCount == snapshot.totalCount
+                && previous.isStale == snapshot.isStale
                 && (previous.blockingCount > 0) == (snapshot.blockingCount > 0)
                 && previous.items.map(\.iid) == snapshot.items.map(\.iid)
         } else {
-            sameVisibleUI = previous.items == snapshot.items
+            sameVisibleUI = previous.items == snapshot.items && previous.state == snapshot.state
         }
         if !sameVisibleUI {
             rebuildContent()
@@ -1953,11 +1954,17 @@ final class PanelController: NSObject, NSWindowDelegate {
         guard mrCount > 0 else {
             return countView(counts, order: [.working, .blocked, .done], emptyText: emptyText, badgeStyle: badgeStyle)
         }
-        let mrColor: NSColor = mrSnapshot.blockingCount > 0 ? .systemOrange : .systemGreen
+        let mrStale = mrSnapshot.isStale
+        let mrColor: NSColor = mrStale
+            ? .secondaryLabelColor
+            : (mrSnapshot.blockingCount > 0 ? .systemOrange : .systemGreen)
         let mrNumber = label("\(mrCount)", size: badgeStyle ? 15 : 13)
-        mrNumber.textColor = badgeStyle
-            ? NSColor(srgbRed: 0.98, green: 0.95, blue: 0.89, alpha: 1) : mrColor
-        let mrSymbol = mrSnapshot.blockingCount > 0 ? "arrow.triangle.merge" : "checkmark.seal.fill"
+        mrNumber.textColor = mrStale
+            ? .secondaryLabelColor
+            : (badgeStyle ? NSColor(srgbRed: 0.98, green: 0.95, blue: 0.89, alpha: 1) : mrColor)
+        let mrSymbol = mrStale
+            ? "exclamationmark.circle"
+            : (mrSnapshot.blockingCount > 0 ? "arrow.triangle.merge" : "checkmark.seal.fill")
         let mrIcon = NSImageView()
         mrIcon.image = NSImage(systemSymbolName: mrSymbol, accessibilityDescription: "Merge requests")?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: badgeStyle ? 11.25 : 12, weight: .regular))
@@ -1969,9 +1976,10 @@ final class PanelController: NSObject, NSWindowDelegate {
 
         let mrList = mrSnapshot.items.prefix(3).map { "!\($0.iid)" }.joined(separator: ", ")
             + (mrCount > 3 ? "…" : "")
-        let mrSummary = mrCount == 1
+        let staleNote = mrStale ? " — stale" : ""
+        let mrSummary = (mrCount == 1
             ? "1 MR needs attention (\(mrList))"
-            : "\(mrCount) MRs need attention (\(mrList))"
+            : "\(mrCount) MRs need attention (\(mrList))") + staleNote
 
         let hasAgentPart = counts == nil || counts?.isEmpty == false
         guard hasAgentPart else {
@@ -1990,32 +1998,40 @@ final class PanelController: NSObject, NSWindowDelegate {
     }
 
     private func addMergeRequestCardIfNeeded() {
-        guard mrSnapshot.totalCount > 0 else { return }
+        let errorMessage: String?
+        if case .error(let msg) = mrSnapshot.state { errorMessage = msg } else { errorMessage = nil }
+        guard mrSnapshot.totalCount > 0 || errorMessage != nil else { return }
+        let stale = mrSnapshot.isStale
         let card = makeCard()
         mrCard = card
 
-        let titleField = label("Merge Requests", size: 15, bold: true)
+        let headerTitle = stale ? "Merge Requests — stale data" : "Merge Requests"
+        let titleField = label(headerTitle, size: 15, bold: true, secondary: stale)
         titleField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        titleField.toolTip = "Merge Requests created by you needing attention"
+        titleField.toolTip = stale ? (errorMessage ?? "Last MR check failed") : "Merge Requests created by you needing attention"
 
         var headerCounters: [NSView] = []
-        if mrSnapshot.blockingCount > 0 {
-            let icon = mrHeaderIcon("arrow.triangle.merge", color: .systemOrange, description: "MRs needing action")
-            let count = label("\(mrSnapshot.blockingCount)", size: 13)
-            count.textColor = .systemOrange
-            let pair = NSStackView(views: [icon, count])
-            pair.alignment = .centerY
-            pair.spacing = 3
-            headerCounters.append(pair)
-        }
-        if mrSnapshot.readyCount > 0 {
-            let icon = mrHeaderIcon("checkmark.seal.fill", color: .systemGreen, description: "MRs ready to merge")
-            let count = label("\(mrSnapshot.readyCount)", size: 13)
-            count.textColor = .systemGreen
-            let pair = NSStackView(views: [icon, count])
-            pair.alignment = .centerY
-            pair.spacing = 3
-            headerCounters.append(pair)
+        if !stale {
+            if mrSnapshot.blockingCount > 0 {
+                let icon = mrHeaderIcon("arrow.triangle.merge", color: .systemOrange, description: "MRs needing action")
+                let count = label("\(mrSnapshot.blockingCount)", size: 13)
+                count.textColor = .systemOrange
+                let pair = NSStackView(views: [icon, count])
+                pair.alignment = .centerY
+                pair.spacing = 3
+                headerCounters.append(pair)
+            }
+            if mrSnapshot.readyCount > 0 {
+                let icon = mrHeaderIcon("checkmark.seal.fill", color: .systemGreen, description: "MRs ready to merge")
+                let count = label("\(mrSnapshot.readyCount)", size: 13)
+                count.textColor = .systemGreen
+                let pair = NSStackView(views: [icon, count])
+                pair.alignment = .centerY
+                pair.spacing = 3
+                headerCounters.append(pair)
+            }
+        } else {
+            headerCounters.append(label("—", size: 13, secondary: true))
         }
         let counterStack = NSStackView(views: headerCounters)
         counterStack.orientation = .horizontal
@@ -2029,8 +2045,12 @@ final class PanelController: NSObject, NSWindowDelegate {
         card.addArrangedSubview(titleLine)
         titleLine.widthAnchor.constraint(equalTo: card.widthAnchor, constant: -24).isActive = true
 
+        if let errorMessage {
+            card.addArrangedSubview(label(errorMessage, size: 11, secondary: true))
+        }
+
         for item in mrSnapshot.items {
-            let row = mrRowView(item)
+            let row = mrRowView(item, stale: stale)
             card.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: card.widthAnchor, constant: -24).isActive = true
         }
@@ -2045,8 +2065,8 @@ final class PanelController: NSObject, NSWindowDelegate {
         return icon
     }
 
-    private func mrRowView(_ item: MergeRequestAttention) -> ClickableRow {
-        let color: NSColor = item.isBlocking ? .systemOrange : .systemGreen
+    private func mrRowView(_ item: MergeRequestAttention, stale: Bool) -> ClickableRow {
+        let color: NSColor = stale ? .secondaryLabelColor : (item.isBlocking ? .systemOrange : .systemGreen)
         let symbol: String
         switch item.primaryReason {
         case .changesRequested: symbol = "exclamationmark.bubble.fill"
@@ -2061,7 +2081,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         icon.contentTintColor = color
         icon.widthAnchor.constraint(equalToConstant: 16).isActive = true
 
-        let number = label("!\(item.iid)", size: 14, bold: true)
+        let number = label("!\(item.iid)", size: 14, bold: true, secondary: stale)
         number.setContentHuggingPriority(.required, for: .horizontal)
         number.setContentCompressionResistancePriority(.required, for: .horizontal)
         let repo = label(item.repo, size: 14, secondary: true)
@@ -2076,14 +2096,15 @@ final class PanelController: NSObject, NSWindowDelegate {
         details.orientation = .vertical
         details.alignment = .leading
         details.spacing = 2
-        details.toolTip = "!\(item.iid) · \(item.repo) — \(item.actionText). Click to dismiss until next update."
+        let staleText = stale ? " (stale)" : ""
+        details.toolTip = "!\(item.iid) · \(item.repo) — \(item.actionText)\(staleText). Click to dismiss until next update."
         details.setAccessibilityElement(true)
         details.setAccessibilityRole(.button)
-        details.setAccessibilityLabel("Merge Request !\(item.iid), \(item.repo), \(item.actionText)")
+        details.setAccessibilityLabel("Merge Request !\(item.iid), \(item.repo), \(item.actionText)\(stale ? ", stale data" : "")")
         details.setAccessibilityHelp("Dismiss until next update")
         details.onClick = { [weak self] in self?.onDismissMR?(item.id, item.fingerprint) }
         details.onContextMenu = { [weak self] in self?.contextMenuProvider?() }
-        details.setBlockedAccent(true, color: color)
+        details.setBlockedAccent(!stale, color: color)
         line.widthAnchor.constraint(equalTo: details.widthAnchor).isActive = true
         addActivity(item.actionText, to: details)
         return details

@@ -45,7 +45,7 @@ public final class ProcessRunner {
     }
 
     /// Blocking. Call from a background queue only.
-    public func run(_ arguments: [String]) -> RunOutcome {
+    public func run(_ arguments: [String], environment: [String: String]? = nil) -> RunOutcome {
         guard let executable = arguments.first else { return .spawnFailed(EINVAL) }
         var stdoutPipe: [Int32] = [-1, -1], stderrPipe: [Int32] = [-1, -1]
         guard pipe(&stdoutPipe) == 0 else { return .spawnFailed(errno) }
@@ -78,7 +78,8 @@ public final class ProcessRunner {
 
         let argv = arguments.map { strdup($0) } + [nil]
         defer { argv.forEach { free($0) } }
-        let envp = ProcessInfo.processInfo.environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
+        let envDict = environment ?? ProcessInfo.processInfo.environment
+        let envp = envDict.map { strdup("\($0.key)=\($0.value)") } + [nil]
         defer { envp.forEach { free($0) } }
 
         lock.lock()

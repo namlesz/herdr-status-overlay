@@ -235,10 +235,11 @@ if (Test-Path -LiteralPath $CacheFile) {
     } catch {}
 }
 
-if ($null -eq $cache.user_id) {
-    $me = Invoke-GitLabGet "/user"
+$me = Invoke-GitLabGet "/user"
+if ($cache.user_id -ne $me.id -or $cache.username -ne $me.username) {
     $cache.user_id = $me.id
     $cache.username = $me.username
+    $cache.entries = @{}
 }
 
 $openMRs = Invoke-GitLabGetAllPages "/merge_requests?state=opened&scope=created_by_me&per_page=50"
@@ -348,13 +349,11 @@ foreach ($mr in $openMRs) {
             $pipelineGreen = ($pipelineStatus -eq "success")
             $canMerge = ($detailStatus -eq "mergeable") -or ([string]::IsNullOrWhiteSpace($detailStatus) -and $details.merge_status -eq "can_be_merged")
             if ($canMerge -and $pipelineGreen) {
-                try {
-                    $approvals = Invoke-GitLabGet "/projects/$($mr.project_id)/merge_requests/$($mr.iid)/approvals"
-                    $approvedBy = ConvertTo-FlatArray $approvals.approved_by
-                    if ($approvals -and [bool]$approvals.approved -and $approvedBy.Length -gt 0) {
-                        $reasons.Add("ready_to_merge")
-                    }
-                } catch {}
+                $approvals = Invoke-GitLabGet "/projects/$($mr.project_id)/merge_requests/$($mr.iid)/approvals"
+                $approvedBy = ConvertTo-FlatArray $approvals.approved_by
+                if ($approvals -and [bool]$approvals.approved -and $approvedBy.Length -gt 0) {
+                    $reasons.Add("ready_to_merge")
+                }
             }
         }
 
