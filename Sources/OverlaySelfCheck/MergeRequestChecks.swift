@@ -78,7 +78,9 @@ func checkMergeRequestMonitor() {
               "repo": "payments\u0007-api",
               "reasons": ["pipeline_failed", "comment", "future_unknown"],
               "detail": "Jan\nKowalski",
-              "updated_at": "2026-12-11T10:05:00Z"
+              "updated_at": "2026-12-11T10:05:00Z",
+              "comment_tokens": ["t:200:2026-12-11T10:05:00.000Z", "t:100:2026-12-11T10:00:00.000Z", "t:100:2026-12-11T10:00:00.000Z"],
+              "pipeline_token": "500:2026-12-11T10:04:00.000Z"
             }
           ]
         }
@@ -89,6 +91,9 @@ func checkMergeRequestMonitor() {
         check(items[0].repo == "payments -api", "repo name sanitized against control chars")
         check(items[0].reasons == [.comment, .pipelineFailed], "reasons sorted by priority and unknown reasons ignored")
         check(items[0].actionText == "comment (Jan Kowalski) · pipeline failed", "action text combines detail and reasons")
+        check(items[0].commentTokens == ["t:100:2026-12-11T10:00:00.000Z", "t:200:2026-12-11T10:05:00.000Z"],
+              "comment_tokens deduplicated and sorted")
+        check(items[0].pipelineToken == "500:2026-12-11T10:04:00.000Z", "pipeline_token parsed cleanly")
         check(items[1].iid == 201 && items[1].isReadyToMerge && items[1].actionText == "ready to merge",
               "ready-to-merge MR parsed cleanly")
 
@@ -113,7 +118,9 @@ func checkMergeRequestMonitor() {
         for badJSON in [
             #"{"version":"2","merge_requests":[]}"#,
             #"{"version":1,"merge_requests":[{"iid":1.5,"repo":"r","reasons":["comment"]}]}"#,
-            #"{"version":1,"merge_requests":[{"project_id":2.5,"iid":10,"repo":"r","reasons":["comment"]}]}"#
+            #"{"version":1,"merge_requests":[{"project_id":2.5,"iid":10,"repo":"r","reasons":["comment"]}]}"#,
+            #"{"version":1,"merge_requests":[{"iid":10,"repo":"r","reasons":["comment"],"comment_tokens":"not-an-array"}]}"#,
+            #"{"version":1,"merge_requests":[{"iid":10,"repo":"r","reasons":["pipeline_failed"],"pipeline_token":123}]}"#
         ] {
             do {
                 _ = try MergeRequestParser.parse(Data(badJSON.utf8))
@@ -169,6 +176,133 @@ func checkMergeRequestMonitor() {
         _ = reloaded.dismiss(id: "10!201")
         check(reloaded.clearDismissed() && reloaded.visibleItems.count == 2 && reloaded.apply([mr1Updated, mr2]).isEmpty,
               "clearing dismissed MRs restores visibility without re-firing old notifications")
+
+        // Legacy string-based state file degrades gracefully instead of crashing
+        let legacyStateFile = dir.appendingPathComponent("legacy-mr-state.json")
+        try! Data(#"{"dismissed":{"12!142":"t1|comment|Jan"},"notified":{"12!142":"t1|comment|Jan"}}"#.utf8)
+            .write(to: legacyStateFile)
+        let loadedLegacy = MergeRequestTracker.loadPersisted(from: legacyStateFile)
+        check(loadedLegacy == .init(), "legacy state file format falls back cleanly to empty state")
+    }
+
+    // 3b. Signal-level deduplication for multi-reason MRs, partial fixes, unrelated edits, and comment edits
+    do {
+        var tracker = MergeRequestTracker()
+        let baseMR = MergeRequestAttention(
+            id: "12!500", iid: 500, repo: "checkout",
+            reasons: [.comment, .pipelineFailed, .conflict],
+            detail: "Anna",
+            updatedAt: "2026-12-11T10:00:00Z",
+            commentTokens: ["t:100:2026-12-11T09:50:00.000Z", "t:200:2026-12-11T10:00:00.000Z"],
+            pipelineToken: "900:2026-12-11T09:58:00.000Z"
+        )
+        let first = tracker.apply([baseMR])
+        check(first.count == 1 && first[0].iid == 500, "multi-reason MR produces a single initial alert")
+        check(tracker.dismiss(id: "12!500", fingerprint: baseMR.fingerprint), "dismisses multi-reason MR")
+
+        // Unrelated MR metadata update (e.g. description/label edit bumps updated_at) must not re-alert or un-dismiss.
+        let metadataOnlyUpdate = MergeRequestAttention(
+            id: "12!500", iid: 500, repo: "checkout",
+            reasons: [.comment, .pipelineFailed, .conflict],
+            detail: "Anna",
+            updatedAt: "2026-12-11T10:02:00Z",
+            commentTokens: ["t:100:2026-12-11T09:50:00.000Z", "t:200:2026-12-11T10:00:00.000Z"],
+            pipelineToken: "900:2026-12-11T09:58:00.000Z"
+        )
+        check(tracker.apply([metadataOnlyUpdate]).isEmpty && tracker.visibleItems.isEmpty && tracker.dismissedCount == 1,
+              "unrelated MR updated_at change neither re-notifies nor restores dismissed MR")
+
+        // Resolving one of two comment threads (closing newer Anna thread, leaving older Jan thread) stays quiet.
+        let resolvedOneThread = MergeRequestAttention(
+            id: "12!500", iid: 500, repo: "checkout",
+            reasons: [.comment, .pipelineFailed, .conflict],
+            detail: "Jan",
+            updatedAt: "2026-12-11T10:04:00Z",
+            commentTokens: ["t:100:2026-12-11T09:50:00.000Z"],
+            pipelineToken: "900:2026-12-11T09:58:00.000Z"
+        )
+        check(tracker.apply([resolvedOneThread]).isEmpty && tracker.visibleItems.isEmpty && tracker.dismissedCount == 1,
+              "resolving one of multiple comment threads neither re-notifies nor un-dismisses")
+
+        // Fixing conflict while comment + pipeline failure remain stays quiet (subset of seen signals).
+        let fixedConflict = MergeRequestAttention(
+            id: "12!500", iid: 500, repo: "checkout",
+            reasons: [.comment, .pipelineFailed],
+            detail: "Jan",
+            updatedAt: "2026-12-11T10:06:00Z",
+            commentTokens: ["t:100:2026-12-11T09:50:00.000Z"],
+            pipelineToken: "900:2026-12-11T09:58:00.000Z"
+        )
+        check(tracker.apply([fixedConflict]).isEmpty && tracker.visibleItems.isEmpty && tracker.dismissedCount == 1,
+              "fixing one of multiple reasons neither re-notifies nor un-dismisses")
+
+        // Editing an existing old comment (note 100 updated_at advances) MUST auto-restore and notify!
+        let editedOldComment = MergeRequestAttention(
+            id: "12!500", iid: 500, repo: "checkout",
+            reasons: [.comment, .pipelineFailed],
+            detail: "Jan",
+            updatedAt: "2026-12-11T10:08:00Z",
+            commentTokens: ["t:100:2026-12-11T10:08:00.000Z"],
+            pipelineToken: "900:2026-12-11T09:58:00.000Z"
+        )
+        let editAlert = tracker.apply([editedOldComment])
+        check(editAlert.map(\.iid) == [500] && tracker.visibleItems.map(\.iid) == [500] && tracker.dismissedCount == 0,
+              "editing an existing active comment auto-restores and fires a fresh notification")
+
+        // Dismiss again, then conflict returns after having been resolved -> MUST notify!
+        check(tracker.dismiss(id: "12!500", fingerprint: editedOldComment.fingerprint), "dismisses after comment edit")
+        let conflictReturned = MergeRequestAttention(
+            id: "12!500", iid: 500, repo: "checkout",
+            reasons: [.comment, .pipelineFailed, .conflict],
+            detail: "Jan",
+            updatedAt: "2026-12-11T10:10:00Z",
+            commentTokens: ["t:100:2026-12-11T10:08:00.000Z"],
+            pipelineToken: "900:2026-12-11T09:58:00.000Z"
+        )
+        let conflictAlert = tracker.apply([conflictReturned])
+        check(conflictAlert.map(\.iid) == [500] && tracker.visibleItems.map(\.iid) == [500],
+              "returning conflict after resolution auto-restores and notifies")
+
+        // Dismiss again, then same pipeline job retried and failed (new pipeline_token timestamp) -> MUST notify!
+        check(tracker.dismiss(id: "12!500", fingerprint: conflictReturned.fingerprint), "dismisses after returning conflict")
+        let retriedPipelineFailed = MergeRequestAttention(
+            id: "12!500", iid: 500, repo: "checkout",
+            reasons: [.comment, .pipelineFailed, .conflict],
+            detail: "Jan",
+            updatedAt: "2026-12-11T10:12:00Z",
+            commentTokens: ["t:100:2026-12-11T10:08:00.000Z"],
+            pipelineToken: "900:2026-12-11T10:12:00.000Z"
+        )
+        let pipeAlert = tracker.apply([retriedPipelineFailed])
+        check(pipeAlert.map(\.iid) == [500] && tracker.visibleItems.map(\.iid) == [500],
+              "new or retried pipeline failure auto-restores and notifies")
+
+        // Re-opening previously resolved thread 200 -> MUST notify!
+        check(tracker.dismiss(id: "12!500", fingerprint: retriedPipelineFailed.fingerprint), "dismisses after pipeline failure")
+        let reopenedThread = MergeRequestAttention(
+            id: "12!500", iid: 500, repo: "checkout",
+            reasons: [.comment, .pipelineFailed, .conflict],
+            detail: "Anna",
+            updatedAt: "2026-12-11T10:14:00Z",
+            commentTokens: ["t:100:2026-12-11T10:08:00.000Z", "t:200:2026-12-11T10:00:00.000Z"],
+            pipelineToken: "900:2026-12-11T10:12:00.000Z"
+        )
+        check(tracker.apply([reopenedThread]).map(\.iid) == [500] && tracker.visibleItems.map(\.iid) == [500],
+              "re-opening a previously resolved thread auto-restores and notifies")
+
+        // Without dismissal: fixing reasons one by one never duplicates notifications until a new reason arrives (ready_to_merge).
+        let onlyConflict = MergeRequestAttention(
+            id: "12!500", iid: 500, repo: "checkout",
+            reasons: [.conflict],
+            updatedAt: "2026-12-11T10:16:00Z"
+        )
+        check(tracker.apply([onlyConflict]).isEmpty, "reducing active reasons without dismissal never repeats notifications")
+        let nowReady = MergeRequestAttention(
+            id: "12!500", iid: 500, repo: "checkout",
+            reasons: [.readyToMerge],
+            updatedAt: "2026-12-11T10:18:00Z"
+        )
+        check(tracker.apply([nowReady]).map(\.iid) == [500], "transitioning to ready_to_merge fires a fresh notification")
     }
 
     // 4. Notification formatting and injection-safe osascript argv

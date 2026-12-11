@@ -37,15 +37,20 @@ public struct MergeRequestAttention: Equatable, Hashable {
     public let reasons: [MergeRequestReason]
     public let detail: String?
     public let updatedAt: String
+    public let commentTokens: [String]
+    public let pipelineToken: String?
 
     public init(id: String, iid: Int, repo: String, reasons: [MergeRequestReason],
-                detail: String? = nil, updatedAt: String) {
+                detail: String? = nil, updatedAt: String,
+                commentTokens: [String] = [], pipelineToken: String? = nil) {
         self.id = id
         self.iid = iid
         self.repo = repo
         self.reasons = reasons
         self.detail = detail
         self.updatedAt = updatedAt
+        self.commentTokens = commentTokens
+        self.pipelineToken = pipelineToken
     }
 
     public var isBlocking: Bool { reasons.contains(where: \.isBlocking) }
@@ -55,10 +60,42 @@ public struct MergeRequestAttention: Equatable, Hashable {
         reasons.min(by: { $0.sortRank < $1.sortRank }) ?? .comment
     }
 
-    /// Stable fingerprint of the current attention state; changes when the MR updates or gains a new reason.
+    /// Granular attention signals used for deduplication and dismissal so unrelated MR edits
+    /// or partial fixes never re-trigger notifications, while new issues or comment edits do.
+    public var attentionSignals: Set<String> {
+        var signals = Set<String>()
+        for reason in reasons {
+            switch reason {
+            case .changesRequested:
+                signals.insert("changes_requested")
+            case .conflict:
+                signals.insert("conflict")
+            case .readyToMerge:
+                signals.insert("ready_to_merge")
+            case .pipelineFailed:
+                if let pipelineToken, !pipelineToken.isEmpty {
+                    signals.insert("pipeline_failed:\(pipelineToken)")
+                } else {
+                    signals.insert("pipeline_failed")
+                }
+            case .comment:
+                let activeTokens = commentTokens.filter { !$0.isEmpty }
+                if !activeTokens.isEmpty {
+                    for token in activeTokens {
+                        signals.insert("comment:\(token)")
+                    }
+                } else {
+                    // Legacy fallback when a checker omits structured comment_tokens.
+                    signals.insert("comment:\(updatedAt)|\(detail ?? "")")
+                }
+            }
+        }
+        return signals
+    }
+
+    /// Stable fingerprint of the current attention signals; unaffected by unrelated MR metadata edits.
     public var fingerprint: String {
-        let reasonList = reasons.map(\.rawValue).joined(separator: ",")
-        return "\(updatedAt)|\(reasonList)|\(detail ?? "")"
+        attentionSignals.sorted().joined(separator: "\u{1F}")
     }
 
     /// Compact single-line summary shown in the expanded overlay row and notification body.
@@ -382,13 +419,46 @@ public enum MergeRequestParser {
 
             let detail = (entry["detail"] as? String).map(Text.label).flatMap { $0.isEmpty ? nil : $0 }
             let updatedAt = (entry["updated_at"] as? String).map(Text.label) ?? ""
+
+            let commentTokens: [String]
+            if let rawCommentTokens = entry["comment_tokens"], !(rawCommentTokens is NSNull) {
+                guard let list = rawCommentTokens as? [String] else {
+                    throw MergeRequestParseError.malformed
+                }
+                var unique = Set<String>()
+                var sanitized: [String] = []
+                for raw in list {
+                    let clean = Text.label(raw)
+                    if !clean.isEmpty, unique.insert(clean).inserted {
+                        sanitized.append(clean)
+                    }
+                }
+                sanitized.sort()
+                commentTokens = sanitized
+            } else {
+                commentTokens = []
+            }
+
+            let pipelineToken: String?
+            if let rawPipelineToken = entry["pipeline_token"], !(rawPipelineToken is NSNull) {
+                guard let str = rawPipelineToken as? String else {
+                    throw MergeRequestParseError.malformed
+                }
+                let clean = Text.label(str)
+                pipelineToken = clean.isEmpty ? nil : clean
+            } else {
+                pipelineToken = nil
+            }
+
             parsed.append(MergeRequestAttention(
                 id: id,
                 iid: iid,
                 repo: repo,
                 reasons: reasons,
                 detail: detail,
-                updatedAt: updatedAt
+                updatedAt: updatedAt,
+                commentTokens: commentTokens,
+                pipelineToken: pipelineToken
             ))
         }
         return sort(parsed)
@@ -415,61 +485,87 @@ public enum MergeRequestParser {
     }
 }
 
-/// Tracks MR attention items, per-fingerprint dismissals, and notification deduplication.
+/// Tracks MR attention items, signal-level dismissals, and notification deduplication.
 public struct MergeRequestTracker {
     public struct PersistedState: Codable, Equatable {
-        public var dismissed: [String: String]
-        public var notified: [String: String]
+        public var dismissed: [String: [String]]
+        public var notified: [String: [String]]
 
-        public init(dismissed: [String: String] = [:], notified: [String: String] = [:]) {
+        public init(dismissed: [String: [String]] = [:], notified: [String: [String]] = [:]) {
             self.dismissed = dismissed
             self.notified = notified
         }
     }
 
     public private(set) var allItems: [MergeRequestAttention] = []
-    public private(set) var dismissed: [String: String]
-    public private(set) var notified: [String: String]
+    public private(set) var dismissed: [String: Set<String>]
+    public private(set) var notified: [String: Set<String>]
     private let notifyOnReady: Bool
 
     public init(persisted: PersistedState = PersistedState(), notifyOnReady: Bool = true) {
-        self.dismissed = persisted.dismissed
-        self.notified = persisted.notified
+        self.dismissed = persisted.dismissed.mapValues { Set($0) }
+        self.notified = persisted.notified.mapValues { Set($0) }
         self.notifyOnReady = notifyOnReady
     }
 
     public var persistedState: PersistedState {
-        PersistedState(dismissed: dismissed, notified: notified)
+        PersistedState(
+            dismissed: dismissed.mapValues { $0.sorted() },
+            notified: notified.mapValues { $0.sorted() }
+        )
     }
 
     public var visibleItems: [MergeRequestAttention] {
-        allItems.filter { dismissed[$0.id] != $0.fingerprint }
+        allItems.filter { item in
+            guard let dismissedSignals = dismissed[item.id] else { return true }
+            return !item.attentionSignals.isSubset(of: dismissedSignals)
+        }
     }
 
     public var dismissedCount: Int {
         allItems.count - visibleItems.count
     }
 
-    /// Applies a fresh poll result and returns newly-notifiable items (never repeats an unchanged fingerprint).
+    /// Applies a fresh poll result and returns newly-notifiable items.
+    /// Suppresses re-notifications and preserves dismissals when active signals are a subset
+    /// of what was already notified/dismissed, while pruning resolved signals so returning
+    /// or edited issues fire again.
     @discardableResult
     public mutating func apply(_ items: [MergeRequestAttention]) -> [MergeRequestAttention] {
         let sorted = MergeRequestParser.sort(items)
         allItems = sorted
-        let activeIDs = Set(sorted.map(\.id))
+        let activeByID = Dictionary(uniqueKeysWithValues: sorted.map { ($0.id, $0.attentionSignals) })
 
-        // Prune merged/closed/resolved MRs and auto-restore dismissed MRs whose state changed.
-        dismissed = dismissed.filter { id, fp in
-            guard activeIDs.contains(id),
-                  let current = sorted.first(where: { $0.id == id }) else { return false }
-            return current.fingerprint == fp
+        var nextDismissed: [String: Set<String>] = [:]
+        for (id, dismissedSignals) in dismissed {
+            guard let currentSignals = activeByID[id], !currentSignals.isEmpty else { continue }
+            if currentSignals.isSubset(of: dismissedSignals) {
+                nextDismissed[id] = dismissedSignals.intersection(currentSignals)
+            }
         }
-        notified = notified.filter { activeIDs.contains($0.key) }
+        dismissed = nextDismissed
+
+        var nextNotified: [String: Set<String>] = [:]
+        for (id, notifiedSignals) in notified {
+            guard let currentSignals = activeByID[id], !currentSignals.isEmpty else { continue }
+            let remaining = notifiedSignals.intersection(currentSignals)
+            if !remaining.isEmpty {
+                nextNotified[id] = remaining
+            }
+        }
+        notified = nextNotified
 
         var toNotify: [MergeRequestAttention] = []
         for item in sorted {
-            if dismissed[item.id] == item.fingerprint { continue }
-            if notified[item.id] == item.fingerprint { continue }
-            notified[item.id] = item.fingerprint
+            let signals = item.attentionSignals
+            if let dismissedSignals = dismissed[item.id], signals.isSubset(of: dismissedSignals) {
+                continue
+            }
+            let alreadyNotified = notified[item.id] ?? []
+            if signals.isSubset(of: alreadyNotified) {
+                continue
+            }
+            notified[item.id] = signals
             if item.isBlocking || notifyOnReady {
                 toNotify.append(item)
             }
@@ -477,13 +573,15 @@ public struct MergeRequestTracker {
         return toNotify
     }
 
-    /// Dismisses an MR until its fingerprint changes on a future poll.
+    /// Dismisses an MR until a genuinely new signal appears on a future poll.
     /// When `fingerprint` is provided, rejects stale dismissals if the MR already advanced to a newer revision.
     @discardableResult
     public mutating func dismiss(id: String, fingerprint: String? = nil) -> Bool {
         guard let item = allItems.first(where: { $0.id == id }) else { return false }
         if let fingerprint, item.fingerprint != fingerprint { return false }
-        dismissed[id] = item.fingerprint
+        let signals = item.attentionSignals
+        dismissed[id] = signals
+        notified[id] = (notified[id] ?? []).union(signals)
         return true
     }
 
