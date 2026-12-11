@@ -27,25 +27,43 @@ pi -e /absolute/path/to/herdr-status-overlay/integrations/pi-background-overlay.
 
 ## Optional GitLab Merge Request watcher (via Herdr SSH)
 
-If your corporate GitLab lives behind a VPN on a remote Windows machine connected to Herdr, you can enable a lightweight MR watcher for open Merge Requests **created by you** (`scope=created_by_me`). The GitLab token stays on the Windows machine; the overlay polls it periodically via `hc exec --on <machine>` only while that machine is connected.
+If your corporate GitLab lives behind a VPN on a remote Windows machine connected to Herdr, you can enable a lightweight watcher for open Merge Requests **created by you** (`scope=created_by_me`). The GitLab token stays on the Windows machine; the overlay polls it periodically via `hc exec --on <machine>` only while that machine is `connected` in Herdr.
 
-1. Copy [`integrations/gitlab-mr-check.ps1`](integrations/gitlab-mr-check.ps1) (zero-dependency PowerShell, uses Windows system CA certificates) — or [`integrations/gitlab-mr-check.mjs`](integrations/gitlab-mr-check.mjs) if Node.js is preferred — to the Windows machine.
-2. On Windows, authenticate with `glab auth login` (auto-detected) or set the `GITLAB_TOKEN` environment variable (read-only `read_api` scope is enough).
+1. Copy [`integrations/gitlab-mr-check.ps1`](integrations/gitlab-mr-check.ps1) (zero-dependency PowerShell 5.1/7+, inherits Windows corporate CA certificates) — or [`integrations/gitlab-mr-check.mjs`](integrations/gitlab-mr-check.mjs) if Node.js is preferred — to the Windows machine (you can push it directly over Herdr):
+
+```sh
+hc file write --on <machine> C:/Users/<user>/.herdr/gitlab-mr-check.ps1 < integrations/gitlab-mr-check.ps1
+```
+
+2. On Windows, authenticate with `glab auth login` (auto-detected per host) or set `GITLAB_TOKEN` (read-only `read_api` scope is enough). Both scripts require `https://` and block HTTP redirects so `PRIVATE-TOKEN` is never sent off-origin. Verify with a dry run:
+
+```sh
+hc exec --on <machine> -- powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:/Users/<user>/.herdr/gitlab-mr-check.ps1 -GitLabUrl https://gitlab.company.local
+```
+
 3. On macOS, create `gitlab-mr.json` inside your overlay state directory (default `~/Library/Application Support/HerdrStatusOverlay/gitlab-mr.json`, or set `HERDR_OVERLAY_MR_CONFIG_PATH`):
 
 ```json
 {
   "enabled": true,
   "machine": "work-win",
-  "scriptPath": "C:/Users/you/herdr/gitlab-mr-check.ps1",
+  "scriptPath": "C:/Users/you/.herdr/gitlab-mr-check.ps1",
   "gitlabUrl": "https://gitlab.company.local",
   "pollIntervalSeconds": 90,
+  "timeoutSeconds": 45,
   "notificationsEnabled": true,
   "notifyOnReady": true
 }
 ```
 
-When an MR gets an unresolved comment from someone else, a failed pipeline, a conflict, requested changes, or becomes ready to merge (green + approved), the overlay shows a counter badge, lists minimal details (`!iid`, repo, action) when expanded, and sends a native macOS notification on new changes. Click an MR row to dismiss it until its next update.
+Optional keys: `command` (explicit argv array instead of `scriptPath`/`gitlabUrl`), `hcBinPath` (otherwise resolved via `HERDR_HC_BIN_PATH`, `PATH`, or `~/.local/bin/hc`), or omit `machine` to run locally. `pollIntervalSeconds` is clamped to `30...3600` and `timeoutSeconds` to `5...120`.
+
+### What it reports
+
+- **Blocking / action needed (orange badge):** unresolved review threads where the latest reply is from someone else, new top-level comments on non-mergeable MRs, requested changes, failed pipelines, or merge conflicts / needs rebase.
+- **Ready to merge (green badge):** non-draft MRs with no conflicts or blocking items, a green (`success`) pipeline, and at least one approval.
+- **Low API load:** the checker follows `X-Next-Page` pagination and caches unchanged MRs locally (checkpointed on disk), refreshing automatically on MR updates, volatile/in-flight/failed pipelines, or every 5 minutes.
+- **Overlay & notifications:** shows a compact MR counter badge (keeping auto-hide visible while MRs need attention), lists minimal details (`!iid`, repo, action) in a separate `Merge Requests` card when expanded, and fires native macOS notifications on new changes. Clicking an MR row dismisses that revision until its next update (persisted in `gitlab-mr-state.json`); use the menu bar or right-click menu to refresh immediately or restore dismissed MRs.
 
 ## Mascot interactions
 
@@ -57,6 +75,6 @@ When no agents are working or blocked, the dog holds a blue ball while Herdr rep
 
 ## Local checks and art
 
-Run `sh scripts/check-overlay.sh` (requires Node.js for the Pi check).
+Run `sh scripts/check-overlay.sh` (requires Node.js for the Pi and GitLab MR checks).
 
 Regenerate mascot frames with `swift scripts/prepare-dog-assets.swift`. Use the approved references in [`Art/dog`](Art/dog), and review `.build/dog-contact-sheet.png` on both backgrounds after art changes.
