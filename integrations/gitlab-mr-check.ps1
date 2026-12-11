@@ -5,8 +5,9 @@ for Herdr Status Overlay (`hc exec --on <windows-machine> -- powershell.exe ...`
 
 .DESCRIPTION
 - Uses only built-in PowerShell HTTP APIs (inherits Windows corporate CA trust store).
-- Only checks MRs with `state=opened&scope=created_by_me`.
-- Caches per-MR metadata locally so unchanged MRs require only 1 list request per poll.
+- Requires HTTPS and disables redirects so PRIVATE-TOKEN is never sent off-origin.
+- Only checks MRs with `state=opened&scope=created_by_me` (follows X-Next-Page pagination).
+- Caches per-MR metadata locally (with checkpoint saves and volatile-pipeline / TTL refresh).
 - Auth: reads `$env:GITLAB_TOKEN` (or `-TokenEnv`), falling back to `glab config get token --host <host>`.
 #>
 [CmdletBinding()]
@@ -20,6 +21,9 @@ $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
+$script:MaxPages = 10
+$script:CacheTtlMs = 300000
+
 if ([string]::IsNullOrWhiteSpace($GitLabUrl)) {
     [Console]::Error.WriteLine("GitLab URL is required via -GitLabUrl or GITLAB_URL.")
     exit 2
@@ -30,6 +34,11 @@ try {
     $uri = [System.Uri]$baseUrl
 } catch {
     [Console]::Error.WriteLine("Invalid GitLab URL: $GitLabUrl")
+    exit 2
+}
+
+if ($uri.Scheme -ne "https") {
+    [Console]::Error.WriteLine("GitLab URL must use https:// to protect PRIVATE-TOKEN.")
     exit 2
 }
 
@@ -63,9 +72,106 @@ $headers = @{
     "Accept"        = "application/json"
 }
 
-function Invoke-GitLabGet([string]$Path) {
+function Invoke-GitLabRequest([string]$Path) {
     $url = "$baseUrl/api/v4$Path"
-    return Invoke-RestMethod -Uri $url -Headers $headers -Method Get -TimeoutSec 15
+    $params = @{
+        Uri                = $url
+        Headers            = $headers
+        Method             = "Get"
+        TimeoutSec         = 15
+        MaximumRedirection = 0
+    }
+    if ($PSVersionTable.PSVersion.Major -lt 6) {
+        $params["UseBasicParsing"] = $true
+    }
+    $response = Invoke-WebRequest @params
+    $status = [int]$response.StatusCode
+    if ($status -lt 200 -or $status -ge 300) {
+        throw "GitLab API $Path returned HTTP $status"
+    }
+    $nextPage = ""
+    if ($response.Headers -and $response.Headers["X-Next-Page"]) {
+        $rawNext = $response.Headers["X-Next-Page"]
+        if ($rawNext -is [Array]) { $nextPage = [string]$rawNext[0] } else { $nextPage = [string]$rawNext }
+        $nextPage = $nextPage.Trim()
+    }
+    $data = $null
+    if (-not [string]::IsNullOrWhiteSpace($response.Content)) {
+        $data = ConvertFrom-Json -InputObject $response.Content
+    }
+    return @{
+        Data     = $data
+        NextPage = $nextPage
+    }
+}
+
+function ConvertTo-FlatArray($Value) {
+    $list = New-Object 'System.Collections.Generic.List[object]'
+    if ($null -eq $Value) { return ,($list.ToArray()) }
+    if ($Value -is [string] -or $Value -is [System.Collections.IDictionary]) {
+        $list.Add($Value)
+        return ,($list.ToArray())
+    }
+    if ($Value -is [System.Collections.IEnumerable]) {
+        foreach ($item in $Value) {
+            if ($null -ne $item) { $list.Add($item) }
+        }
+        return ,($list.ToArray())
+    }
+    $list.Add($Value)
+    return ,($list.ToArray())
+}
+
+function Invoke-GitLabGet([string]$Path) {
+    $res = Invoke-GitLabRequest $Path
+    return $res.Data
+}
+
+function Invoke-GitLabGetAllPages([string]$PathWithQuery) {
+    $all = New-Object 'System.Collections.Generic.List[object]'
+    $page = "1"
+    for ($i = 0; $i -lt $script:MaxPages; $i++) {
+        $sep = if ($PathWithQuery.Contains("?")) { "&" } else { "?" }
+        $res = Invoke-GitLabRequest "$PathWithQuery${sep}page=$page"
+        foreach ($item in (ConvertTo-FlatArray $res.Data)) {
+            $all.Add($item)
+        }
+        if ([string]::IsNullOrWhiteSpace($res.NextPage)) {
+            return ,($all.ToArray())
+        }
+        $page = $res.NextPage
+    }
+    throw "GitLab API pagination exceeded $($script:MaxPages) pages for $PathWithQuery"
+}
+
+function ConvertTo-DateOffset($Value) {
+    if ($null -eq $Value) { return $null }
+    if ($Value -is [DateTimeOffset]) { return $Value.ToUniversalTime() }
+    if ($Value -is [DateTime]) {
+        $dt = if ($Value.Kind -eq [DateTimeKind]::Unspecified) {
+            [DateTime]::SpecifyKind($Value, [DateTimeKind]::Utc)
+        } else {
+            $Value.ToUniversalTime()
+        }
+        return [DateTimeOffset]$dt
+    }
+    $text = [string]$Value
+    if ([string]::IsNullOrWhiteSpace($text)) { return $null }
+    try {
+        return [DateTimeOffset]::Parse(
+            $text,
+            [System.Globalization.CultureInfo]::InvariantCulture,
+            [System.Globalization.DateTimeStyles]::AssumeUniversal -bor [System.Globalization.DateTimeStyles]::AdjustToUniversal
+        )
+    } catch {
+        return $null
+    }
+}
+
+function Format-IsoTimestamp($Value) {
+    $dto = ConvertTo-DateOffset $Value
+    if ($null -ne $dto) { return $dto.ToString("yyyy-MM-ddTHH:mm:ssZ", [System.Globalization.CultureInfo]::InvariantCulture) }
+    return [string]$Value
 }
 
 function Get-RepoName($mr) {
@@ -96,6 +202,18 @@ function Get-ShortAuthor($note) {
     return $null
 }
 
+function Save-CacheFile($CacheObj, [string]$Path) {
+    try {
+        $cacheDir = Split-Path -Parent $Path
+        if (-not [string]::IsNullOrWhiteSpace($cacheDir) -and (-not (Test-Path -LiteralPath $cacheDir))) {
+            New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
+        }
+        $CacheObj | ConvertTo-Json -Depth 8 -Compress | Set-Content -LiteralPath $Path -Encoding UTF8
+    } catch {}
+}
+
+$nowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+
 # Load local cache (best-effort)
 $cache = @{
     user_id  = $null
@@ -123,9 +241,10 @@ if ($null -eq $cache.user_id) {
     $cache.username = $me.username
 }
 
-$openMRs = @(Invoke-GitLabGet "/merge_requests?state=opened&scope=created_by_me&per_page=50")
+$openMRs = Invoke-GitLabGetAllPages "/merge_requests?state=opened&scope=created_by_me&per_page=50"
 $nextEntries = @{}
-$results = New-Object System.Collections.Generic.List[object]
+$results = New-Object 'System.Collections.Generic.List[object]'
+$volatilePipelines = @("running", "pending", "created", "failed", "waiting_for_resource", "preparing")
 
 foreach ($mr in $openMRs) {
     $key = "$($mr.project_id)!$($mr.iid)"
@@ -133,13 +252,22 @@ foreach ($mr in $openMRs) {
     $detailStatus = [string]$mr.detailed_merge_status
     $hasConflicts = [bool]$mr.has_conflicts
     $notesCount = if ($null -ne $mr.user_notes_count) { [int]$mr.user_notes_count } else { 0 }
-    $updatedAt = [string]$mr.updated_at
+    $updatedAt = Format-IsoTimestamp $mr.updated_at
     $sha = [string]$mr.sha
     $cacheKey = "$updatedAt|$notesCount|$detailStatus|$hasConflicts|$isDraft|$sha"
 
     $cached = $cache.entries[$key]
+    $canReuseCache = $false
+    if ($cached -and $cached.cache_key -eq $cacheKey -and $null -ne $cached.checked_at) {
+        $ageMs = $nowMs - [int64]$cached.checked_at
+        $cachedPipe = [string]$cached.pipeline_status
+        if ($ageMs -ge 0 -and $ageMs -lt $script:CacheTtlMs -and (-not ($volatilePipelines -contains $cachedPipe))) {
+            $canReuseCache = $true
+        }
+    }
+
     $entryResult = $null
-    if ($cached -and $cached.cache_key -eq $cacheKey) {
+    if ($canReuseCache) {
         $entryResult = $cached.result
         $nextEntries[$key] = $cached
     } else {
@@ -150,18 +278,23 @@ foreach ($mr in $openMRs) {
         $blockingResolved = if ($null -ne $details.blocking_discussions_resolved) { [bool]$details.blocking_discussions_resolved } else { $true }
         $pipelineStatus = if ($details.head_pipeline) { [string]$details.head_pipeline.status } else { "" }
 
-        $reasons = New-Object System.Collections.Generic.List[string]
+        $reasons = New-Object 'System.Collections.Generic.List[string]'
         $commentAuthor = $null
         $unresolvedFromOther = $false
-        $latestOtherNoteTime = $null
-        $latestOtherNoteAuthor = $null
+        $latestOtherNonResolvableTime = $null
+        $latestOtherNonResolvableAuthor = $null
         $latestOwnNoteTime = $null
 
         if ($notesCount -gt 0 -or (-not $blockingResolved)) {
-            $discussions = @(Invoke-GitLabGet "/projects/$($mr.project_id)/merge_requests/$($mr.iid)/discussions?per_page=100")
+            $discussions = Invoke-GitLabGetAllPages "/projects/$($mr.project_id)/merge_requests/$($mr.iid)/discussions?per_page=100"
             foreach ($disc in $discussions) {
-                $notes = @($disc.notes | Where-Object { -not [bool]$_.system })
+                $discNotes = ConvertTo-FlatArray $disc.notes
+                $notes = New-Object 'System.Collections.Generic.List[object]'
+                foreach ($n in $discNotes) {
+                    if (-not [bool]$n.system) { $notes.Add($n) }
+                }
                 if ($notes.Count -eq 0) { continue }
+
                 $lastNote = $notes[$notes.Count - 1]
                 $lastIsMe = ($lastNote.author -and ($lastNote.author.id -eq $cache.user_id -or $lastNote.author.username -eq $cache.username))
 
@@ -179,13 +312,14 @@ foreach ($mr in $openMRs) {
 
                 foreach ($n in $notes) {
                     $isMe = ($n.author -and ($n.author.id -eq $cache.user_id -or $n.author.username -eq $cache.username))
-                    $ts = [string]$n.created_at
+                    $ts = ConvertTo-DateOffset $n.created_at
+                    if ($null -eq $ts) { continue }
                     if ($isMe) {
                         if ($null -eq $latestOwnNoteTime -or $ts -gt $latestOwnNoteTime) { $latestOwnNoteTime = $ts }
-                    } else {
-                        if ($null -eq $latestOtherNoteTime -or $ts -gt $latestOtherNoteTime) {
-                            $latestOtherNoteTime = $ts
-                            $latestOtherNoteAuthor = Get-ShortAuthor $n
+                    } elseif (-not [bool]$n.resolvable) {
+                        if ($null -eq $latestOtherNonResolvableTime -or $ts -gt $latestOtherNonResolvableTime) {
+                            $latestOtherNonResolvableTime = $ts
+                            $latestOtherNonResolvableAuthor = Get-ShortAuthor $n
                         }
                     }
                 }
@@ -196,10 +330,10 @@ foreach ($mr in $openMRs) {
             $reasons.Add("changes_requested")
         }
 
-        $hasNonThreadNewComment = ($detailStatus -ne "mergeable") -and ($null -ne $latestOtherNoteTime) -and ($null -eq $latestOwnNoteTime -or $latestOtherNoteTime -gt $latestOwnNoteTime)
+        $hasNonThreadNewComment = ($detailStatus -ne "mergeable") -and ($null -ne $latestOtherNonResolvableTime) -and ($null -eq $latestOwnNoteTime -or $latestOtherNonResolvableTime -gt $latestOwnNoteTime)
         if ($unresolvedFromOther -or $hasNonThreadNewComment) {
             $reasons.Add("comment")
-            if ([string]::IsNullOrWhiteSpace($commentAuthor)) { $commentAuthor = $latestOtherNoteAuthor }
+            if ([string]::IsNullOrWhiteSpace($commentAuthor)) { $commentAuthor = $latestOtherNonResolvableAuthor }
         }
 
         if ($pipelineStatus -eq "failed") {
@@ -212,13 +346,12 @@ foreach ($mr in $openMRs) {
 
         if ($reasons.Count -eq 0 -and (-not $isDraft) -and (-not $hasConflicts) -and $blockingResolved) {
             $pipelineGreen = ($pipelineStatus -eq "success")
-            $pipelineInFlight = ($pipelineStatus -eq "running" -or $pipelineStatus -eq "pending" -or $pipelineStatus -eq "created")
-            if ($detailStatus -eq "mergeable" -and (-not $pipelineInFlight) -and ($pipelineGreen -or [string]::IsNullOrWhiteSpace($pipelineStatus))) {
-                $reasons.Add("ready_to_merge")
-            } elseif ([string]::IsNullOrWhiteSpace($detailStatus) -and $details.merge_status -eq "can_be_merged" -and $pipelineGreen) {
+            $canMerge = ($detailStatus -eq "mergeable") -or ([string]::IsNullOrWhiteSpace($detailStatus) -and $details.merge_status -eq "can_be_merged")
+            if ($canMerge -and $pipelineGreen) {
                 try {
                     $approvals = Invoke-GitLabGet "/projects/$($mr.project_id)/merge_requests/$($mr.iid)/approvals"
-                    if ($approvals -and [bool]$approvals.approved) {
+                    $approvedBy = ConvertTo-FlatArray $approvals.approved_by
+                    if ($approvals -and [bool]$approvals.approved -and $approvedBy.Length -gt 0) {
                         $reasons.Add("ready_to_merge")
                     }
                 } catch {}
@@ -230,16 +363,22 @@ foreach ($mr in $openMRs) {
                 project_id = [int]$mr.project_id
                 iid        = [int]$mr.iid
                 repo       = Get-RepoName $details
-                reasons    = @($reasons)
+                reasons    = [string[]]$reasons.ToArray()
                 detail     = $commentAuthor
                 updated_at = $updatedAt
             }
         }
 
-        $nextEntries[$key] = @{
-            cache_key = $cacheKey
-            result    = $entryResult
+        $entryObj = @{
+            cache_key       = $cacheKey
+            checked_at      = $nowMs
+            pipeline_status = $pipelineStatus
+            result          = $entryResult
         }
+        $nextEntries[$key] = $entryObj
+        $cache.entries[$key] = $entryObj
+        # Checkpoint progress so slow cold runs on VPN do not restart from scratch if timed out.
+        Save-CacheFile $cache $CacheFile
     }
 
     if ($null -ne $entryResult) {
@@ -248,16 +387,10 @@ foreach ($mr in $openMRs) {
 }
 
 $cache.entries = $nextEntries
-try {
-    $cacheDir = Split-Path -Parent $CacheFile
-    if (-not [string]::IsNullOrWhiteSpace($cacheDir) -and (-not (Test-Path -LiteralPath $cacheDir))) {
-        New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
-    }
-    $cache | ConvertTo-Json -Depth 8 -Compress | Set-Content -LiteralPath $CacheFile -Encoding UTF8
-} catch {}
+Save-CacheFile $cache $CacheFile
 
 $payload = [ordered]@{
     version        = 1
-    merge_requests = @($results)
+    merge_requests = [object[]]$results.ToArray()
 }
 Write-Output ($payload | ConvertTo-Json -Depth 6 -Compress)

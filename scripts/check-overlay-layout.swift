@@ -835,10 +835,14 @@ struct OverlayLayoutCheck {
                                   reasons: [.readyToMerge], detail: nil, updatedAt: "2026-12-11T10:05:00Z")
         ]
         var dismissedID: String?
-        controller.onDismissMR = { dismissedID = $0 }
+        var dismissedFP: String?
+        controller.onDismissMR = { id, fp in
+            dismissedID = id
+            dismissedFP = fp
+        }
         try renderUI([agent("idl", "idle", "quiet")], at: baseT + seconds(120))
         controller.setAutoHide(true)
-        controller.renderMergeRequests(MergeRequestSnapshot(state: .ok, items: mrItems))
+        controller.renderMergeRequests(MergeRequestSnapshot(state: .ok, items: mrItems, lastCheckedAt: baseT))
         root.layoutSubtreeIfNeeded()
         let mrBadge = badge(in: controller)
         require(mrBadge != nil && mrBadge?.toolTip?.contains("2 MRs need attention") == true,
@@ -851,6 +855,13 @@ struct OverlayLayoutCheck {
         let mrRows = rows(in: mrCard!)
         require(mrRows.count == 2, "Merge Requests card renders one row per MR")
         let firstMRRow = mrRows[0] as! NSStackView
+
+        // Advancing lastCheckedAt with identical MR items must not rebuild/replace expanded rows.
+        controller.renderMergeRequests(MergeRequestSnapshot(state: .ok, items: mrItems, lastCheckedAt: baseT + seconds(90)))
+        let mrCardAfterTick = Mirror(reflecting: controller).children.first { $0.label == "mrCard" }!.value as? NSStackView
+        require(mrCardAfterTick === mrCard,
+                "unchanged MR poll in expanded mode preserves existing MR card and rows without rebuilding")
+
         require(firstMRRow.accessibilityLabel()?.contains("!142") == true
                 && firstMRRow.accessibilityLabel()?.contains("payments-api") == true
                 && firstMRRow.accessibilityLabel()?.contains("comment (Jan)") == true,
@@ -864,7 +875,8 @@ struct OverlayLayoutCheck {
                                            eventNumber: 0, clickCount: 1, pressure: 0)!
         firstMRRow.mouseDown(with: mrClickDown)
         firstMRRow.mouseUp(with: mrClickUp)
-        require(dismissedID == "42!142", "clicking an MR row invokes onDismissMR with its ID")
+        require(dismissedID == "42!142" && dismissedFP == mrItems[0].fingerprint,
+                "clicking an MR row invokes onDismissMR with its ID and current fingerprint")
 
         controller.renderMergeRequests(MergeRequestSnapshot(state: .ok, items: []))
         root.layoutSubtreeIfNeeded()

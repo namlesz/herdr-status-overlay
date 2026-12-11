@@ -12,6 +12,18 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
+
+const MAX_PAGES = 10;
+const CACHE_TTL_MS = 5 * 60 * 1000;
+const VOLATILE_PIPELINES = new Set([
+  "running",
+  "pending",
+  "created",
+  "failed",
+  "waiting_for_resource",
+  "preparing",
+]);
 
 function parseArgs(argv) {
   const opts = {
@@ -66,22 +78,78 @@ function shortAuthor(note) {
   return null;
 }
 
-async function gitlabGet(baseUrl, token, apiPath, fetchImpl = fetch) {
+function parseTimestamp(value) {
+  if (typeof value !== "string" || !value) return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function saveCache(cacheFile, cache) {
+  if (!cacheFile) return;
+  try {
+    fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
+    fs.writeFileSync(cacheFile, JSON.stringify(cache), "utf8");
+  } catch {}
+}
+
+async function gitlabRequest(baseUrl, token, apiPath, fetchImpl = fetch) {
   const res = await fetchImpl(`${baseUrl}/api/v4${apiPath}`, {
     headers: {
       "PRIVATE-TOKEN": token,
       Accept: "application/json",
     },
+    redirect: "error",
     signal: AbortSignal.timeout(15_000),
   });
   if (!res.ok) {
     throw new Error(`GitLab API ${apiPath} returned HTTP ${res.status}`);
   }
-  return res.json();
+  const nextPage = res.headers?.get?.("x-next-page")?.trim() ?? "";
+  return { data: await res.json(), nextPage };
 }
 
-export async function checkGitLabMergeRequests({ baseUrl, token, cacheFile, fetchImpl = fetch }) {
+async function gitlabGet(baseUrl, token, apiPath, fetchImpl = fetch) {
+  const { data } = await gitlabRequest(baseUrl, token, apiPath, fetchImpl);
+  return data;
+}
+
+async function gitlabGetAllPages(baseUrl, token, apiPathWithQuery, fetchImpl = fetch) {
+  const items = [];
+  let page = "1";
+  for (let i = 0; i < MAX_PAGES; i++) {
+    const sep = apiPathWithQuery.includes("?") ? "&" : "?";
+    const { data, nextPage } = await gitlabRequest(
+      baseUrl,
+      token,
+      `${apiPathWithQuery}${sep}page=${encodeURIComponent(page)}`,
+      fetchImpl
+    );
+    if (Array.isArray(data)) items.push(...data);
+    if (!nextPage) return items;
+    page = nextPage;
+  }
+  throw new Error(`GitLab API pagination exceeded ${MAX_PAGES} pages for ${apiPathWithQuery}`);
+}
+
+export async function checkGitLabMergeRequests({
+  baseUrl,
+  token,
+  cacheFile,
+  fetchImpl = fetch,
+  now = () => Date.now(),
+}) {
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(baseUrl);
+  } catch {
+    throw new Error(`Invalid GitLab URL: ${baseUrl}`);
+  }
+  if (parsedUrl.protocol !== "https:") {
+    throw new Error("GitLab URL must use https:// to protect PRIVATE-TOKEN.");
+  }
+
   const trimmedBase = baseUrl.replace(/\/+$/, "");
+  const nowMs = now();
   let cache = { user_id: null, username: null, entries: {} };
   if (cacheFile && fs.existsSync(cacheFile)) {
     try {
@@ -102,7 +170,7 @@ export async function checkGitLabMergeRequests({ baseUrl, token, cacheFile, fetc
     cache.username = me.username;
   }
 
-  const openMRs = await gitlabGet(
+  const openMRs = await gitlabGetAllPages(
     trimmedBase,
     token,
     "/merge_requests?state=opened&scope=created_by_me&per_page=50",
@@ -122,12 +190,26 @@ export async function checkGitLabMergeRequests({ baseUrl, token, cacheFile, fetc
     const cacheKey = `${updatedAt}|${notesCount}|${detailStatus}|${hasConflicts}|${isDraft}|${sha}`;
 
     const cached = cache.entries[key];
+    const cacheAge = cached && typeof cached.checked_at === "number" ? nowMs - cached.checked_at : Infinity;
+    const canReuseCache = Boolean(
+      cached &&
+        cached.cache_key === cacheKey &&
+        cacheAge >= 0 &&
+        cacheAge < CACHE_TTL_MS &&
+        !VOLATILE_PIPELINES.has(String(cached.pipeline_status ?? ""))
+    );
+
     let entryResult = null;
-    if (cached && cached.cache_key === cacheKey) {
+    if (canReuseCache) {
       entryResult = cached.result ?? null;
       nextEntries[key] = cached;
     } else {
-      const details = await gitlabGet(trimmedBase, token, `/projects/${mr.project_id}/merge_requests/${mr.iid}`, fetchImpl);
+      const details = await gitlabGet(
+        trimmedBase,
+        token,
+        `/projects/${mr.project_id}/merge_requests/${mr.iid}`,
+        fetchImpl
+      );
       const dStatus = String(details.detailed_merge_status ?? "");
       const dConflicts = Boolean(details.has_conflicts);
       const dDraft = Boolean(details.draft || details.work_in_progress);
@@ -137,12 +219,12 @@ export async function checkGitLabMergeRequests({ baseUrl, token, cacheFile, fetc
       const reasons = [];
       let commentAuthor = null;
       let unresolvedFromOther = false;
-      let latestOtherNoteTime = null;
-      let latestOtherNoteAuthor = null;
+      let latestOtherNonResolvableTime = null;
+      let latestOtherNonResolvableAuthor = null;
       let latestOwnNoteTime = null;
 
       if (notesCount > 0 || !blockingResolved) {
-        const discussions = await gitlabGet(
+        const discussions = await gitlabGetAllPages(
           trimmedBase,
           token,
           `/projects/${mr.project_id}/merge_requests/${mr.iid}/discussions?per_page=100`,
@@ -165,12 +247,15 @@ export async function checkGitLabMergeRequests({ baseUrl, token, cacheFile, fetc
             const isMe = Boolean(
               n.author && (n.author.id === cache.user_id || n.author.username === cache.username)
             );
-            const ts = String(n.created_at ?? "");
+            const ts = parseTimestamp(n.created_at);
+            if (ts === null) continue;
             if (isMe) {
-              if (!latestOwnNoteTime || ts > latestOwnNoteTime) latestOwnNoteTime = ts;
-            } else if (!latestOtherNoteTime || ts > latestOtherNoteTime) {
-              latestOtherNoteTime = ts;
-              latestOtherNoteAuthor = shortAuthor(n);
+              if (latestOwnNoteTime === null || ts > latestOwnNoteTime) latestOwnNoteTime = ts;
+            } else if (!n.resolvable) {
+              if (latestOtherNonResolvableTime === null || ts > latestOtherNonResolvableTime) {
+                latestOtherNonResolvableTime = ts;
+                latestOtherNonResolvableAuthor = shortAuthor(n);
+              }
             }
           }
         }
@@ -180,11 +265,11 @@ export async function checkGitLabMergeRequests({ baseUrl, token, cacheFile, fetc
 
       const hasNonThreadNewComment =
         dStatus !== "mergeable" &&
-        latestOtherNoteTime !== null &&
-        (latestOwnNoteTime === null || latestOtherNoteTime > latestOwnNoteTime);
+        latestOtherNonResolvableTime !== null &&
+        (latestOwnNoteTime === null || latestOtherNonResolvableTime > latestOwnNoteTime);
       if (unresolvedFromOther || hasNonThreadNewComment) {
         reasons.push("comment");
-        if (!commentAuthor) commentAuthor = latestOtherNoteAuthor;
+        if (!commentAuthor) commentAuthor = latestOtherNonResolvableAuthor;
       }
 
       if (pipelineStatus === "failed") reasons.push("pipeline_failed");
@@ -192,11 +277,9 @@ export async function checkGitLabMergeRequests({ baseUrl, token, cacheFile, fetc
 
       if (reasons.length === 0 && !dDraft && !dConflicts && blockingResolved) {
         const pipelineGreen = pipelineStatus === "success";
-        const pipelineInFlight =
-          pipelineStatus === "running" || pipelineStatus === "pending" || pipelineStatus === "created";
-        if (dStatus === "mergeable" && !pipelineInFlight && (pipelineGreen || pipelineStatus === "")) {
-          reasons.push("ready_to_merge");
-        } else if (dStatus === "" && details.merge_status === "can_be_merged" && pipelineGreen) {
+        const canMerge =
+          dStatus === "mergeable" || (dStatus === "" && details.merge_status === "can_be_merged");
+        if (canMerge && pipelineGreen) {
           try {
             const approvals = await gitlabGet(
               trimmedBase,
@@ -204,7 +287,9 @@ export async function checkGitLabMergeRequests({ baseUrl, token, cacheFile, fetc
               `/projects/${mr.project_id}/merge_requests/${mr.iid}/approvals`,
               fetchImpl
             );
-            if (approvals?.approved) reasons.push("ready_to_merge");
+            if (approvals?.approved && Array.isArray(approvals.approved_by) && approvals.approved_by.length > 0) {
+              reasons.push("ready_to_merge");
+            }
           } catch {}
         }
       }
@@ -219,24 +304,36 @@ export async function checkGitLabMergeRequests({ baseUrl, token, cacheFile, fetc
           updated_at: updatedAt,
         };
       }
-      nextEntries[key] = { cache_key: cacheKey, result: entryResult };
+      const entryObj = {
+        cache_key: cacheKey,
+        checked_at: nowMs,
+        pipeline_status: pipelineStatus,
+        result: entryResult,
+      };
+      nextEntries[key] = entryObj;
+      cache.entries[key] = entryObj;
+      saveCache(cacheFile, cache);
     }
 
     if (entryResult) results.push(entryResult);
   }
 
   cache.entries = nextEntries;
-  if (cacheFile) {
-    try {
-      fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
-      fs.writeFileSync(cacheFile, JSON.stringify(cache), "utf8");
-    } catch {}
-  }
+  saveCache(cacheFile, cache);
 
   return { version: 1, merge_requests: results };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+export function isMainModule(metaUrl, argv1) {
+  if (!argv1) return false;
+  try {
+    return metaUrl === pathToFileURL(path.resolve(argv1)).href;
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule(import.meta.url, process.argv[1])) {
   const opts = parseArgs(process.argv.slice(2));
   if (!opts.url) {
     console.error("GitLab URL is required via --url or GITLAB_URL.");
@@ -247,6 +344,10 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     parsedUrl = new URL(opts.url);
   } catch {
     console.error(`Invalid GitLab URL: ${opts.url}`);
+    process.exit(2);
+  }
+  if (parsedUrl.protocol !== "https:") {
+    console.error("GitLab URL must use https:// to protect PRIVATE-TOKEN.");
     process.exit(2);
   }
   const token = resolveToken(opts.tokenEnv, parsedUrl.host);

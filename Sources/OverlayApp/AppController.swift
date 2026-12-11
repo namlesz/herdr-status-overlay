@@ -154,7 +154,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         panel.onSelect = { [weak self] row in self?.open(row) }
-        panel.onDismissMR = { [weak self] id in self?.mrPoller?.dismiss(id: id) }
+        panel.onDismissMR = { [weak self] id, fingerprint in self?.mrPoller?.dismiss(id: id, fingerprint: fingerprint) }
         panel.onQuickJump = { [weak self] row in self?.quickJump(to: row) }
         panel.contextMenuProvider = { [weak self] in self?.buildControlMenu() ?? NSMenu() }
         panel.onStateChange = { [weak self] in self?.updateStatusItemAppearance() }
@@ -226,11 +226,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func deliverNotifications(_ notifications: [MergeRequestNotification]) {
-        guard !stopping else { return }
-        notificationQueue.async { [weak self, notificationRunner] in
+        notificationQueue.async { [notificationRunner] in
             for note in notifications {
-                guard let self, !self.stopping else { return }
-                _ = notificationRunner.run(note.osascriptArguments())
+                if case .cancelled = notificationRunner.run(note.osascriptArguments()) { return }
             }
         }
     }

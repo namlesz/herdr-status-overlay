@@ -816,8 +816,8 @@ final class PanelController: NSObject, NSWindowDelegate {
     private var contentWidth: CGFloat = PanelController.width
     /// Called on the main thread when the user clicks an agent row.
     var onSelect: ((RowView) -> Void)?
-    /// Called on the main thread when the user clicks an MR row to dismiss it until its next change.
-    var onDismissMR: ((String) -> Void)?
+    /// Called on the main thread when the user clicks an MR row to dismiss that revision until its next change.
+    var onDismissMR: ((String, String) -> Void)?
     /// Called on the main thread on universal Command-click with the highest-priority row (or nil to just activate Herdr).
     var onQuickJump: ((RowView?) -> Void)?
     /// Builds a right-click context menu for the mascot, compact badge, and panel.
@@ -1132,11 +1132,15 @@ final class PanelController: NSObject, NSWindowDelegate {
         guard snapshot != mrSnapshot else { return }
         let previous = mrSnapshot
         mrSnapshot = snapshot
-        let sameCompactSummary = compact
-            && previous.totalCount == snapshot.totalCount
-            && (previous.blockingCount > 0) == (snapshot.blockingCount > 0)
-            && previous.items.map(\.iid) == snapshot.items.map(\.iid)
-        if !sameCompactSummary {
+        let sameVisibleUI: Bool
+        if compact {
+            sameVisibleUI = previous.totalCount == snapshot.totalCount
+                && (previous.blockingCount > 0) == (snapshot.blockingCount > 0)
+                && previous.items.map(\.iid) == snapshot.items.map(\.iid)
+        } else {
+            sameVisibleUI = previous.items == snapshot.items
+        }
+        if !sameVisibleUI {
             rebuildContent()
         } else {
             updateVisibility()
@@ -2077,7 +2081,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         details.setAccessibilityRole(.button)
         details.setAccessibilityLabel("Merge Request !\(item.iid), \(item.repo), \(item.actionText)")
         details.setAccessibilityHelp("Dismiss until next update")
-        details.onClick = { [weak self] in self?.onDismissMR?(item.id) }
+        details.onClick = { [weak self] in self?.onDismissMR?(item.id, item.fingerprint) }
         details.onContextMenu = { [weak self] in self?.contextMenuProvider?() }
         details.setBlockedAccent(true, color: color)
         line.widthAnchor.constraint(equalTo: details.widthAnchor).isActive = true

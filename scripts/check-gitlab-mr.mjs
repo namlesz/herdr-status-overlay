@@ -3,24 +3,40 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { checkGitLabMergeRequests } from "../integrations/gitlab-mr-check.mjs";
+import { pathToFileURL } from "node:url";
+import { checkGitLabMergeRequests, isMainModule } from "../integrations/gitlab-mr-check.mjs";
 
 function makeMockFetch(baseUrl, handler) {
   return async (url, init) => {
     assert.equal(init?.headers?.["PRIVATE-TOKEN"], "test-token");
+    assert.equal(init?.redirect, "error");
     assert.ok(url.startsWith(baseUrl), `unexpected host: ${url}`);
     const apiPath = url.slice(baseUrl.length);
-    const body = handler(apiPath);
-    if (body === null) {
-      return { ok: false, status: 404, async json() { return { message: "Not found" }; } };
+    const result = handler(apiPath);
+    if (result === null) {
+      return { ok: false, status: 404, headers: new Headers(), async json() { return { message: "Not found" }; } };
     }
-    return { ok: true, status: 200, async json() { return body; } };
+    const body = result && typeof result === "object" && "body" in result ? result.body : result;
+    const headers = new Headers(result?.headers ?? {});
+    return { ok: true, status: 200, headers, async json() { return body; } };
   };
 }
 
-test("detects created_by_me comments, failed pipelines, conflicts, ready-to-merge, and caches unchanged MRs", async () => {
+test("rejects non-HTTPS URLs and supports pathToFileURL entrypoint detection", async () => {
+  await assert.rejects(
+    () => checkGitLabMergeRequests({ baseUrl: "http://gitlab.corp.test", token: "test-token" }),
+    /must use https:\/\//
+  );
+  const spacedPath = "/tmp/my folder/gitlab-mr-check.mjs";
+  assert.equal(isMainModule(pathToFileURL(spacedPath).href, spacedPath), true);
+  assert.equal(isMainModule(pathToFileURL(spacedPath).href, "/tmp/other.mjs"), false);
+});
+
+test("handles created_by_me pagination, approvals, resolved threads, volatile pipelines, and caching", async () => {
   const requests = [];
-  let mrList = [
+  let currentNow = 1_700_000_000_000;
+
+  let page1MRs = [
     {
       project_id: 10,
       iid: 142,
@@ -41,6 +57,9 @@ test("detects created_by_me comments, failed pipelines, conflicts, ready-to-merg
       draft: false,
       sha: "bbb",
     },
+  ];
+
+  let page2MRs = [
     {
       project_id: 11,
       iid: 144,
@@ -58,7 +77,7 @@ test("detects created_by_me comments, failed pipelines, conflicts, ready-to-merg
       user_notes_count: 0,
       detailed_merge_status: "mergeable",
       has_conflicts: false,
-      draft: true,
+      draft: false,
       sha: "ddd",
     },
   ];
@@ -92,18 +111,24 @@ test("detects created_by_me comments, failed pipelines, conflicts, ready-to-merg
       has_conflicts: false,
       draft: false,
       blocking_discussions_resolved: true,
-      head_pipeline: { status: "running" },
+      head_pipeline: { status: "success" },
     },
+    // Mergeable with green pipeline, but 0 approvals (repo has 0 required approvals) -> NOT ready_to_merge
     "12!145": {
       project_id: 12,
       iid: 145,
-      references: { full: "corp/draft-repo!145" },
+      references: { full: "corp/no-approvals!145" },
       detailed_merge_status: "mergeable",
       has_conflicts: false,
-      draft: true,
+      draft: false,
       blocking_discussions_resolved: true,
       head_pipeline: { status: "success" },
     },
+  };
+
+  const approvalsMap = {
+    "10!143": { approved: true, approved_by: [{ user: { id: 99 } }] },
+    "12!145": { approved: true, approved_by: [] },
   };
 
   const discussionsMap = {
@@ -121,22 +146,16 @@ test("detects created_by_me comments, failed pipelines, conflicts, ready-to-merg
         ],
       },
     ],
+    // Resolved review thread without author reply must NOT trigger a false comment alert.
     "11!144": [
       {
         notes: [
           {
             system: false,
             resolvable: true,
-            resolved: false,
+            resolved: true,
             author: { id: 99, username: "jan", name: "Jan" },
             created_at: "2026-12-11T09:00:00Z",
-          },
-          {
-            system: false,
-            resolvable: true,
-            resolved: false,
-            author: { id: 1, username: "adam", name: "Adam" },
-            created_at: "2026-12-11T09:30:00Z",
           },
         ],
       },
@@ -147,7 +166,14 @@ test("detects created_by_me comments, failed pipelines, conflicts, ready-to-merg
   const fetchImpl = makeMockFetch(baseUrl, (url) => {
     requests.push(url);
     if (url === "/api/v4/user") return { id: 1, username: "adam" };
-    if (url === "/api/v4/merge_requests?state=opened&scope=created_by_me&per_page=50") return mrList;
+    if (url === "/api/v4/merge_requests?state=opened&scope=created_by_me&per_page=50&page=1") {
+      return { body: page1MRs, headers: { "X-Next-Page": "2" } };
+    }
+    if (url === "/api/v4/merge_requests?state=opened&scope=created_by_me&per_page=50&page=2") {
+      return { body: page2MRs };
+    }
+    const app = /^\/api\/v4\/projects\/(\d+)\/merge_requests\/(\d+)\/approvals$/.exec(url);
+    if (app) return approvalsMap[`${app[1]}!${app[2]}`] ?? { approved: false, approved_by: [] };
     const disc = /^\/api\/v4\/projects\/(\d+)\/merge_requests\/(\d+)\/discussions/.exec(url);
     if (disc) return discussionsMap[`${disc[1]}!${disc[2]}`] ?? [];
     const det = /^\/api\/v4\/projects\/(\d+)\/merge_requests\/(\d+)$/.exec(url);
@@ -159,7 +185,13 @@ test("detects created_by_me comments, failed pipelines, conflicts, ready-to-merg
   const cacheFile = path.join(tmpDir, "cache.json");
 
   try {
-    const first = await checkGitLabMergeRequests({ baseUrl, token: "test-token", cacheFile, fetchImpl });
+    const first = await checkGitLabMergeRequests({
+      baseUrl,
+      token: "test-token",
+      cacheFile,
+      fetchImpl,
+      now: () => currentNow,
+    });
     assert.equal(first.version, 1);
     assert.deepEqual(first.merge_requests, [
       {
@@ -180,43 +212,37 @@ test("detects created_by_me comments, failed pipelines, conflicts, ready-to-merg
       },
     ]);
 
-    // Second poll with no MR updates must perform ONLY 1 list request (0 detail/user/discussion calls).
+    // Same-SHA pipeline retry succeeds on 10!142 WITHOUT changing list fields:
+    // volatile pipeline status (`failed`) forces re-check of 10!142 while 143/144/145 stay cached!
+    detailsMap["10!142"] = { ...detailsMap["10!142"], head_pipeline: { status: "success" } };
+    currentNow += 60_000;
     const beforeSecond = requests.length;
-    const second = await checkGitLabMergeRequests({ baseUrl, token: "test-token", cacheFile, fetchImpl });
-    assert.deepEqual(second, first);
-    assert.equal(requests.length - beforeSecond, 1);
-    assert.equal(
-      requests[beforeSecond],
-      "/api/v4/merge_requests?state=opened&scope=created_by_me&per_page=50"
-    );
-
-    // MR 144 develops a conflict -> only MR 144 is refetched.
-    mrList[2] = {
-      ...mrList[2],
-      updated_at: "2026-12-11T10:15:00Z",
-      has_conflicts: true,
-      detailed_merge_status: "conflict",
-    };
-    detailsMap["11!144"] = {
-      ...detailsMap["11!144"],
-      has_conflicts: true,
-      detailed_merge_status: "conflict",
-    };
-    const beforeThird = requests.length;
-    const third = await checkGitLabMergeRequests({ baseUrl, token: "test-token", cacheFile, fetchImpl });
-    assert.equal(third.merge_requests.length, 3);
-    assert.deepEqual(third.merge_requests[2], {
-      project_id: 11,
-      iid: 144,
-      repo: "deploy",
-      reasons: ["conflict"],
-      detail: null,
-      updated_at: "2026-12-11T10:15:00Z",
+    const second = await checkGitLabMergeRequests({
+      baseUrl,
+      token: "test-token",
+      cacheFile,
+      fetchImpl,
+      now: () => currentNow,
     });
-    const thirdPaths = requests.slice(beforeThird);
-    assert.equal(thirdPaths.filter((u) => u.includes("/merge_requests/142")).length, 0);
-    assert.equal(thirdPaths.filter((u) => u.includes("/merge_requests/143")).length, 0);
-    assert.equal(thirdPaths.filter((u) => u.includes("/merge_requests/144")).length, 2);
+    assert.deepEqual(second.merge_requests[0].reasons, ["comment"]);
+    const secondPaths = requests.slice(beforeSecond);
+    assert.equal(secondPaths.filter((u) => u.includes("/merge_requests/142")).length, 2);
+    assert.equal(secondPaths.filter((u) => u.includes("/merge_requests/143")).length, 0);
+    assert.equal(secondPaths.filter((u) => u.includes("/merge_requests/144")).length, 0);
+    assert.equal(secondPaths.filter((u) => u.includes("/merge_requests/145")).length, 0);
+
+    // Third poll (now all pipelines are settled `success`, within 5m TTL): ONLY the 2 list pages!
+    currentNow += 60_000;
+    const beforeThird = requests.length;
+    const third = await checkGitLabMergeRequests({
+      baseUrl,
+      token: "test-token",
+      cacheFile,
+      fetchImpl,
+      now: () => currentNow,
+    });
+    assert.deepEqual(third, second);
+    assert.equal(requests.length - beforeThird, 2);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

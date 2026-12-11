@@ -124,7 +124,10 @@ func checkMergeRequestMonitor() {
         check(firstAlerts.map(\.iid) == [142, 201], "initial appearance triggers notifications for blocking and ready MRs")
         check(tracker.apply([mr1, mr2]).isEmpty, "unchanged poll does not repeat notifications")
 
-        check(tracker.dismiss(id: "12!142"), "dismissing active MR succeeds")
+        check(tracker.dismiss(id: "12!142", fingerprint: "stale-fp") == false,
+              "dismissing with a stale fingerprint does not hide a newer MR revision")
+        check(tracker.dismiss(id: "12!142", fingerprint: mr1.fingerprint),
+              "dismissing active MR with matching fingerprint succeeds")
         check(tracker.visibleItems.map(\.iid) == [201] && tracker.dismissedCount == 1,
               "dismissed MR hidden from visible list")
         check(tracker.apply([mr1, mr2]).isEmpty && tracker.visibleItems.map(\.iid) == [201],
@@ -235,7 +238,7 @@ func checkMergeRequestMonitor() {
         check(firstNotify?.title == "Merge Request !305 needs attention" && firstNotify?.subtitle == "billing",
               "notification payload matches parsed MR")
 
-        poller.dismiss(id: "5!305")
+        poller.dismiss(id: "5!305", fingerprint: poller.snapshot().items.first?.fingerprint)
         check(poller.snapshot().totalCount == 0 && poller.snapshot().dismissedCount == 1,
               "poller dismiss updates snapshot immediately")
 

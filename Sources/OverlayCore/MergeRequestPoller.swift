@@ -12,6 +12,7 @@ public final class MergeRequestPoller {
     private let runner: ProcessRunner
     private let runCommand: CommandRunner
     private let queue = DispatchQueue(label: "overlay.mr-poller")
+    private let deliveryQueue = DispatchQueue(label: "overlay.mr-delivery")
     private let runGroup = DispatchGroup()
     private let condition = NSCondition()
 
@@ -60,9 +61,8 @@ public final class MergeRequestPoller {
         condition.lock()
         guard !started, !stopped else { condition.unlock(); return }
         started = true
-        let initial = currentSnapshot
+        enqueuePublishLocked(currentSnapshot)
         condition.unlock()
-        publish(initial)
         runGroup.enter()
         queue.async { [weak self] in
             guard let self else { return }
@@ -97,7 +97,6 @@ public final class MergeRequestPoller {
 
     public func updateMachineAvailability(_ availability: MachineAvailability?) {
         let nextConnected = availability?.connected ?? []
-        var snapshotToPublish: MergeRequestSnapshot?
         condition.lock()
         let wasReady = isTargetReadyLocked()
         connectedMachines = nextConnected
@@ -106,19 +105,17 @@ public final class MergeRequestPoller {
             let next = MergeRequestSnapshot(state: .waitingForMachine(machine), items: [],
                                             dismissedCount: 0, lastCheckedAt: currentSnapshot.lastCheckedAt)
             currentSnapshot = next
-            snapshotToPublish = next
+            enqueuePublishLocked(next)
         } else if !wasReady && isReady {
             refreshRequested = true
         }
         condition.broadcast()
         condition.unlock()
-        if let snapshotToPublish { publish(snapshotToPublish) }
     }
 
-    public func dismiss(id: String) {
-        var snapshotToPublish: MergeRequestSnapshot?
+    public func dismiss(id: String, fingerprint: String? = nil) {
         condition.lock()
-        if tracker.dismiss(id: id) {
+        if tracker.dismiss(id: id, fingerprint: fingerprint) {
             persistLocked()
             let next = MergeRequestSnapshot(
                 state: currentSnapshot.state,
@@ -127,14 +124,12 @@ public final class MergeRequestPoller {
                 lastCheckedAt: currentSnapshot.lastCheckedAt
             )
             currentSnapshot = next
-            snapshotToPublish = next
+            enqueuePublishLocked(next)
         }
         condition.unlock()
-        if let snapshotToPublish { publish(snapshotToPublish) }
     }
 
     public func clearDismissed() {
-        var snapshotToPublish: MergeRequestSnapshot?
         condition.lock()
         if tracker.clearDismissed() {
             persistLocked()
@@ -145,10 +140,9 @@ public final class MergeRequestPoller {
                 lastCheckedAt: currentSnapshot.lastCheckedAt
             )
             currentSnapshot = next
-            snapshotToPublish = next
+            enqueuePublishLocked(next)
         }
         condition.unlock()
-        if let snapshotToPublish { publish(snapshotToPublish) }
     }
 
     private func isTargetReadyLocked() -> Bool {
@@ -209,8 +203,8 @@ public final class MergeRequestPoller {
             let waiting = MergeRequestSnapshot(state: .waitingForMachine(machine), items: [],
                                                dismissedCount: 0, lastCheckedAt: currentSnapshot.lastCheckedAt)
             currentSnapshot = waiting
+            enqueuePublishLocked(waiting)
             condition.unlock()
-            publish(waiting)
             return
         }
 
@@ -227,43 +221,45 @@ public final class MergeRequestPoller {
                     lastCheckedAt: now
                 )
                 currentSnapshot = next
+                enqueuePublishLocked(next)
                 let notify = config.notificationsEnabled ? MergeRequestNotification.make(for: newAlerts) : []
+                if !notify.isEmpty, let notifyHandler = onNotify {
+                    deliveryQueue.async { notifyHandler(notify) }
+                }
                 condition.unlock()
-                publish(next)
-                if !notify.isEmpty { onNotify?(notify) }
             } catch MergeRequestParseError.oversized {
                 let next = errorSnapshot("MR response exceeded size limit")
+                enqueuePublishLocked(next)
                 condition.unlock()
-                publish(next)
             } catch MergeRequestParseError.unsupportedVersion {
                 let next = errorSnapshot("Unsupported MR script output version")
+                enqueuePublishLocked(next)
                 condition.unlock()
-                publish(next)
             } catch {
                 let next = errorSnapshot("Malformed MR check output")
+                enqueuePublishLocked(next)
                 condition.unlock()
-                publish(next)
             }
         case .exited(let code, _, _):
             let next = errorSnapshot("MR check exited with status \(code)")
+            enqueuePublishLocked(next)
             condition.unlock()
-            publish(next)
         case .signaled(let sig):
             let next = errorSnapshot("MR check terminated by signal \(sig)")
+            enqueuePublishLocked(next)
             condition.unlock()
-            publish(next)
         case .timedOut:
             let next = errorSnapshot("MR check timed out")
+            enqueuePublishLocked(next)
             condition.unlock()
-            publish(next)
         case .oversized:
             let next = errorSnapshot("MR check output too large")
+            enqueuePublishLocked(next)
             condition.unlock()
-            publish(next)
         case .spawnFailed(let err):
             let next = errorSnapshot("Could not launch MR check (errno \(err))")
+            enqueuePublishLocked(next)
             condition.unlock()
-            publish(next)
         case .cancelled:
             condition.unlock()
         }
@@ -283,19 +279,15 @@ public final class MergeRequestPoller {
     private func updateError(_ message: String) {
         condition.lock()
         let next = errorSnapshot(message)
+        enqueuePublishLocked(next)
         condition.unlock()
-        publish(next)
     }
 
-    private func publish(_ snapshot: MergeRequestSnapshot) {
-        condition.lock()
-        guard snapshot != lastPublished else {
-            condition.unlock()
-            return
-        }
+    /// Serializes publication in exact commit order while avoiding invoking handlers under `condition`.
+    private func enqueuePublishLocked(_ snapshot: MergeRequestSnapshot) {
+        guard snapshot != lastPublished else { return }
         lastPublished = snapshot
-        let handler = onChange
-        condition.unlock()
-        handler?(snapshot)
+        guard let handler = onChange else { return }
+        deliveryQueue.async { handler(snapshot) }
     }
 }

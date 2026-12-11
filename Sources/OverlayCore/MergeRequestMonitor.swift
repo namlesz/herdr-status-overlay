@@ -158,7 +158,7 @@ public struct MergeRequestConfig: Equatable {
     public static let pollIntervalRange = 30...3600
     public static let defaultPollIntervalSeconds = 90
     public static let timeoutRange = 5...120
-    public static let defaultTimeoutSeconds = 25
+    public static let defaultTimeoutSeconds = 45
 
     public enum LoadResult: Equatable {
         case disabled
@@ -457,9 +457,11 @@ public struct MergeRequestTracker {
     }
 
     /// Dismisses an MR until its fingerprint changes on a future poll.
+    /// When `fingerprint` is provided, rejects stale dismissals if the MR already advanced to a newer revision.
     @discardableResult
-    public mutating func dismiss(id: String) -> Bool {
+    public mutating func dismiss(id: String, fingerprint: String? = nil) -> Bool {
         guard let item = allItems.first(where: { $0.id == id }) else { return false }
+        if let fingerprint, item.fingerprint != fingerprint { return false }
         dismissed[id] = item.fingerprint
         return true
     }
