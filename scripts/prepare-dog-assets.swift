@@ -849,6 +849,7 @@ do {
 // Register the complete scenes on the stair edges, not the moving dog's bounding box.
 let stairsLandmarks: [(sheet: String, prefix: String, cells: [(left: Double, right: Double, top: Double, base: Double)])] = [
     ("stairs-climb-sheet", "stairs-climb", [(40, 506, 233, 506), (36, 506, 233, 506), (37, 506, 201, 485), (36, 506, 201, 485)]),
+    ("stairs-climb-extra-sheet", "stairs-climb-mid", [(81, 467, 250, 469), (82, 467, 250, 469), (72, 467, 232, 469), (72, 467, 232, 469)]),
     ("stairs-descend-sheet", "stairs-descend", [(48, 508, 249, 508), (48, 508, 249, 508), (36, 508, 232, 508), (36, 508, 232, 508)]),
     ("stairs-descend-extra-sheet", "stairs-descend-mid", [(82, 468, 250, 469), (82, 468, 250, 469), (72, 468, 236, 470), (72, 468, 236, 470)]),
 ]

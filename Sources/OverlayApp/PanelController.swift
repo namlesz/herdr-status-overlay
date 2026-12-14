@@ -191,7 +191,10 @@ enum AutoHideStairs: CaseIterable {
     var frameNames: [String] {
         switch self {
         case .leaving:
-            return (0..<4).map { "stairs-climb-\($0)" }
+            return [
+                "stairs-climb-0", "stairs-climb-mid-0", "stairs-climb-1", "stairs-climb-2",
+                "stairs-climb-mid-1", "stairs-climb-mid-2", "stairs-climb-3", "stairs-climb-mid-3",
+            ]
         case .returning:
             return [
                 "stairs-descend-0", "stairs-descend-mid-0", "stairs-descend-1", "stairs-descend-mid-1",

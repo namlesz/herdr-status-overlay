@@ -27,6 +27,11 @@ struct OverlayLayoutCheck {
         let climb = AutoHideStairs.leaving
         let descent = AutoHideStairs.returning
         require(climb.duration > descent.duration, "Auto-hide climbs more slowly than it descends")
+        require(climb.frameNames == [
+            "stairs-climb-0", "stairs-climb-mid-0", "stairs-climb-1", "stairs-climb-2",
+            "stairs-climb-mid-1", "stairs-climb-mid-2", "stairs-climb-3", "stairs-climb-mid-3",
+        ], "climb interleaves all eight ascent scenes in progression order")
+        require(descent.frameNames.count == 8, "descent uses eight scenes")
         for stairs in AutoHideStairs.allCases {
             let count = stairs.frameNames.count
             let sequence = (0..<count).map { stairs.frameIndex(at: (CGFloat($0) + 0.5) / CGFloat(count)) }
@@ -44,7 +49,7 @@ struct OverlayLayoutCheck {
             }
             return try Data(contentsOf: url)
         }
-        require(Set(stairFrames).count == 12, "climb (4) and descent (8) have twelve distinct bundled drawings")
+        require(Set(stairFrames).count == 16, "climb (8) and descent (8) have sixteen distinct bundled drawings")
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
