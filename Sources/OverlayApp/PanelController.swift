@@ -2008,7 +2008,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         let headerTitle = stale ? "Merge Requests — stale data" : "Merge Requests"
         let titleField = label(headerTitle, size: 15, bold: true, secondary: stale)
         titleField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        titleField.toolTip = stale ? (errorMessage ?? "Last MR check failed") : "Merge Requests created by you needing attention"
+        titleField.toolTip = stale ? (errorMessage ?? "Last MR check failed") : "Merge Requests created by you"
 
         var headerCounters: [NSView] = []
         if !stale {
@@ -2021,9 +2021,10 @@ final class PanelController: NSObject, NSWindowDelegate {
                 pair.spacing = 3
                 headerCounters.append(pair)
             }
-            if mrSnapshot.readyCount > 0 {
-                let icon = mrHeaderIcon("checkmark.seal.fill", color: .systemGreen, description: "MRs ready to merge")
-                let count = label("\(mrSnapshot.readyCount)", size: 13)
+            let greenCount = mrSnapshot.totalCount - mrSnapshot.blockingCount
+            if greenCount > 0 {
+                let icon = mrHeaderIcon("checkmark.seal.fill", color: .systemGreen, description: "Ready or merged MRs")
+                let count = label("\(greenCount)", size: 13)
                 count.textColor = .systemGreen
                 let pair = NSStackView(views: [icon, count])
                 pair.alignment = .centerY
@@ -2074,6 +2075,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         case .pipelineFailed: symbol = "xmark.octagon.fill"
         case .conflict: symbol = "exclamationmark.triangle.fill"
         case .readyToMerge: symbol = "checkmark.seal.fill"
+        case .merged: symbol = "arrow.triangle.merge"
         }
         let icon = NSImageView()
         icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: item.primaryReason.shortLabel)?

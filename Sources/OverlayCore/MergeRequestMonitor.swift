@@ -6,8 +6,9 @@ public enum MergeRequestReason: String, Codable, Equatable, Hashable, CaseIterab
     case conflict
     case changesRequested = "changes_requested"
     case readyToMerge = "ready_to_merge"
+    case merged
 
-    public var isBlocking: Bool { self != .readyToMerge }
+    public var isBlocking: Bool { self != .readyToMerge && self != .merged }
 
     public var sortRank: Int {
         switch self {
@@ -16,6 +17,7 @@ public enum MergeRequestReason: String, Codable, Equatable, Hashable, CaseIterab
         case .pipelineFailed: return 2
         case .conflict: return 3
         case .readyToMerge: return 4
+        case .merged: return 5
         }
     }
 
@@ -26,11 +28,12 @@ public enum MergeRequestReason: String, Codable, Equatable, Hashable, CaseIterab
         case .conflict: return "conflict"
         case .changesRequested: return "changes requested"
         case .readyToMerge: return "ready to merge"
+        case .merged: return "Merged"
         }
     }
 }
 
-public struct MergeRequestAttention: Equatable, Hashable {
+public struct MergeRequestAttention: Codable, Equatable, Hashable {
     public let id: String
     public let iid: Int
     public let repo: String
@@ -55,6 +58,7 @@ public struct MergeRequestAttention: Equatable, Hashable {
 
     public var isBlocking: Bool { reasons.contains(where: \.isBlocking) }
     public var isReadyToMerge: Bool { !isBlocking && reasons.contains(.readyToMerge) }
+    public var isMerged: Bool { reasons == [.merged] }
 
     public var primaryReason: MergeRequestReason {
         reasons.min(by: { $0.sortRank < $1.sortRank }) ?? .comment
@@ -66,12 +70,8 @@ public struct MergeRequestAttention: Equatable, Hashable {
         var signals = Set<String>()
         for reason in reasons {
             switch reason {
-            case .changesRequested:
-                signals.insert("changes_requested")
-            case .conflict:
-                signals.insert("conflict")
-            case .readyToMerge:
-                signals.insert("ready_to_merge")
+            case .changesRequested, .conflict, .readyToMerge, .merged:
+                signals.insert(reason.rawValue)
             case .pipelineFailed:
                 if let pipelineToken, !pipelineToken.isEmpty {
                     signals.insert("pipeline_failed:\(pipelineToken)")
@@ -160,9 +160,8 @@ public struct MergeRequestNotification: Equatable {
         guard !items.isEmpty else { return [] }
         if items.count <= 3 {
             return items.map { item in
-                let title = item.isReadyToMerge
-                    ? "Merge Request !\(item.iid) ready to merge"
-                    : "Merge Request !\(item.iid) needs attention"
+                let status = item.isBlocking ? "needs attention" : item.primaryReason.shortLabel.lowercased()
+                let title = "Merge Request !\(item.iid) \(status)"
                 return MergeRequestNotification(
                     title: Text.label(title),
                     subtitle: Text.label(item.repo),
@@ -175,7 +174,8 @@ public struct MergeRequestNotification: Equatable {
         let summary = items.prefix(3).map { "!\($0.iid) \($0.repo): \($0.primaryReason.shortLabel)" }
             .joined(separator: " · ")
         return [MergeRequestNotification(
-            title: Text.label("\(items.count) Merge Requests need attention"),
+            title: Text.label(items.contains(where: \.isMerged)
+                ? "\(items.count) Merge Request updates" : "\(items.count) Merge Requests need attention"),
             subtitle: Text.label(numbers),
             body: Text.label(summary)
         )]
@@ -490,6 +490,7 @@ public struct MergeRequestTracker {
     public struct PersistedState: Codable, Equatable {
         public var dismissed: [String: [String]]
         public var notified: [String: [String]]
+        var pendingMerges: [MergeRequestAttention]?
 
         public init(dismissed: [String: [String]] = [:], notified: [String: [String]] = [:]) {
             self.dismissed = dismissed
@@ -506,13 +507,16 @@ public struct MergeRequestTracker {
         self.dismissed = persisted.dismissed.mapValues { Set($0) }
         self.notified = persisted.notified.mapValues { Set($0) }
         self.notifyOnReady = notifyOnReady
+        self.allItems = persisted.pendingMerges ?? []
     }
 
     public var persistedState: PersistedState {
-        PersistedState(
+        var state = PersistedState(
             dismissed: dismissed.mapValues { $0.sorted() },
             notified: notified.mapValues { $0.sorted() }
         )
+        state.pendingMerges = visibleItems.filter(\.isMerged)
+        return state
     }
 
     public var visibleItems: [MergeRequestAttention] {
@@ -532,7 +536,10 @@ public struct MergeRequestTracker {
     /// or edited issues fire again.
     @discardableResult
     public mutating func apply(_ items: [MergeRequestAttention]) -> [MergeRequestAttention] {
-        let sorted = MergeRequestParser.sort(items)
+        // The checker reports transitions, not a history of merged MRs.
+        let incoming = Set(items.map(\.id))
+        let pending = visibleItems.filter { $0.isMerged && !incoming.contains($0.id) }
+        let sorted = MergeRequestParser.sort(items + pending)
         allItems = sorted
         let activeByID = Dictionary(uniqueKeysWithValues: sorted.map { ($0.id, $0.attentionSignals) })
 
@@ -566,7 +573,7 @@ public struct MergeRequestTracker {
                 continue
             }
             notified[item.id] = signals
-            if item.isBlocking || notifyOnReady {
+            if !item.isReadyToMerge || notifyOnReady {
                 toNotify.append(item)
             }
         }

@@ -50,7 +50,7 @@ public final class MergeRequestPoller {
         let persisted = stateFile.map { MergeRequestTracker.loadPersisted(from: $0) } ?? .init()
         self.tracker = MergeRequestTracker(persisted: persisted, notifyOnReady: config.notifyOnReady)
         let initialState: MergeRequestSnapshot.State = config.machine.map { .waitingForMachine($0) } ?? .checking
-        self.currentSnapshot = MergeRequestSnapshot(state: initialState)
+        self.currentSnapshot = MergeRequestSnapshot(state: initialState, items: tracker.visibleItems)
     }
 
     public func snapshot() -> MergeRequestSnapshot {
@@ -104,10 +104,7 @@ public final class MergeRequestPoller {
         connectedMachines = nextConnected
         let isReady = isTargetReadyLocked()
         if let machine = config.machine, !isReady {
-            let next = MergeRequestSnapshot(state: .waitingForMachine(machine), items: [],
-                                            dismissedCount: 0, lastCheckedAt: currentSnapshot.lastCheckedAt)
-            currentSnapshot = next
-            enqueuePublishLocked(next)
+            publishTrackerLocked(.waitingForMachine(machine))
         } else if !wasReady && isReady {
             refreshRequested = true
         }
@@ -117,16 +114,10 @@ public final class MergeRequestPoller {
 
     public func dismiss(id: String, fingerprint: String? = nil) {
         condition.lock()
-        if isTargetReadyLocked(), tracker.dismiss(id: id, fingerprint: fingerprint) {
+        let visible = currentSnapshot.items.contains { $0.id == id }
+        if visible, tracker.dismiss(id: id, fingerprint: fingerprint) {
             persistLocked()
-            let next = MergeRequestSnapshot(
-                state: currentSnapshot.state,
-                items: tracker.visibleItems,
-                dismissedCount: tracker.dismissedCount,
-                lastCheckedAt: currentSnapshot.lastCheckedAt
-            )
-            currentSnapshot = next
-            enqueuePublishLocked(next)
+            publishTrackerLocked(currentSnapshot.state)
         }
         condition.unlock()
     }
@@ -135,16 +126,22 @@ public final class MergeRequestPoller {
         condition.lock()
         if isTargetReadyLocked(), tracker.clearDismissed() {
             persistLocked()
-            let next = MergeRequestSnapshot(
-                state: currentSnapshot.state,
-                items: tracker.visibleItems,
-                dismissedCount: tracker.dismissedCount,
-                lastCheckedAt: currentSnapshot.lastCheckedAt
-            )
-            currentSnapshot = next
-            enqueuePublishLocked(next)
+            publishTrackerLocked(currentSnapshot.state)
         }
         condition.unlock()
+    }
+
+    private func publishTrackerLocked(_ state: MergeRequestSnapshot.State) {
+        let waiting: Bool
+        if case .waitingForMachine = state { waiting = true } else { waiting = false }
+        let visible = tracker.visibleItems
+        currentSnapshot = MergeRequestSnapshot(
+            state: state,
+            items: waiting ? visible.filter(\.isMerged) : visible,
+            dismissedCount: waiting ? 0 : tracker.dismissedCount,
+            lastCheckedAt: currentSnapshot.lastCheckedAt
+        )
+        enqueuePublishLocked(currentSnapshot)
     }
 
     private func isTargetReadyLocked() -> Bool {
@@ -202,10 +199,7 @@ public final class MergeRequestPoller {
             return
         }
         if !isTargetReadyLocked(), let machine = config.machine {
-            let waiting = MergeRequestSnapshot(state: .waitingForMachine(machine), items: [],
-                                               dismissedCount: 0, lastCheckedAt: currentSnapshot.lastCheckedAt)
-            currentSnapshot = waiting
-            enqueuePublishLocked(waiting)
+            publishTrackerLocked(.waitingForMachine(machine))
             condition.unlock()
             return
         }

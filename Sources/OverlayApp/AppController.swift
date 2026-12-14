@@ -326,7 +326,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 dotColor = .systemGray
             } else if latestMRSnapshot.blockingCount > 0 {
                 dotColor = .systemOrange
-            } else if latestMRSnapshot.readyCount > 0 {
+            } else if latestMRSnapshot.totalCount > 0 {
                 dotColor = .systemGreen
             } else {
                 dotColor = nil

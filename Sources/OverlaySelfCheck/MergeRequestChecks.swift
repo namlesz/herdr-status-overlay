@@ -305,6 +305,30 @@ func checkMergeRequestMonitor() {
         check(tracker.apply([nowReady]).map(\.iid) == [500], "transitioning to ready_to_merge fires a fresh notification")
     }
 
+    // A merge is a terminal event, independent of ready-to-merge notifications.
+    do {
+        let data = Data(#"{"version":1,"merge_requests":[{"project_id":2,"iid":88,"repo":"ui","reasons":["merged"]}]}"#.utf8)
+        let items = try MergeRequestParser.parse(data)
+        var tracker = MergeRequestTracker(notifyOnReady: false)
+        let ready = MergeRequestAttention(id: "2!88", iid: 88, repo: "ui", reasons: [.readyToMerge], updatedAt: "t")
+        _ = tracker.apply([ready])
+        _ = tracker.dismiss(id: ready.id)
+        let notes = MergeRequestNotification.make(for: tracker.apply(items))
+        check(notes.first?.title == "Merge Request !88 merged", "merge supersedes dismissed ready signal")
+        check(tracker.apply(items).isEmpty, "merge replay does not notify twice")
+        let state = try JSONEncoder().encode(tracker.persistedState)
+        var restored = MergeRequestTracker(persisted: try JSONDecoder().decode(MergeRequestTracker.PersistedState.self, from: state))
+        check(restored.apply([]).isEmpty && restored.visibleItems == items, "merged row survives restart and empty polls")
+        let snapshot = MergeRequestSnapshot(state: .ok, items: restored.visibleItems)
+        check(snapshot.totalCount == 1 && snapshot.blockingCount == 0 && snapshot.readyCount == 0,
+              "merged row counts toward attention without being blocking or ready")
+        _ = restored.dismiss(id: ready.id)
+        check(restored.apply(items).isEmpty && restored.visibleItems.isEmpty, "dismissed merge stays hidden on replay")
+        check(MergeRequestTracker(persisted: restored.persistedState).visibleItems.isEmpty, "dismissed merge stays hidden after restart")
+    } catch {
+        check(false, "merge transition: \(error)")
+    }
+
     // 4. Notification formatting and injection-safe osascript argv
     do {
         let commentMR = MergeRequestAttention(id: "1!77", iid: 77, repo: "core\"svc",
@@ -408,5 +432,22 @@ func checkMergeRequestMonitor() {
 
         poller.stop()
         check(poller.drain(timeout: 2), "poller drains cleanly on stop")
+
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("mr-offline-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let merged = MergeRequestAttention(id: "5!306", iid: 306, repo: "billing", reasons: [.merged], updatedAt: "t")
+        var tracker = MergeRequestTracker()
+        _ = tracker.apply([merged])
+        MergeRequestTracker.savePersisted(tracker.persistedState, to: file)
+        let offline = MergeRequestPoller(config: cfg, stateFile: file)
+        check(offline.snapshot().items == [merged], "persisted merge is visible before connecting")
+        offline.updateMachineAvailability(MachineAvailability(known: ["work-win"], connected: ["work-win"]))
+        offline.updateMachineAvailability(nil)
+        check(offline.snapshot().items == [merged], "disconnect keeps merged row and badge")
+        offline.dismiss(id: merged.id, fingerprint: merged.fingerprint)
+        check(offline.snapshot().items.isEmpty && offline.snapshot().state == .waitingForMachine("work-win"),
+              "merged row can be dismissed while offline")
+        check(MergeRequestPoller(config: cfg, stateFile: file).snapshot().items.isEmpty,
+              "offline dismissal survives restart")
     }
 }

@@ -1,12 +1,12 @@
 <#
 .SYNOPSIS
-Checks open GitLab Merge Requests created by the current user and outputs compact JSON
+Checks GitLab Merge Requests created by the current user and outputs compact JSON
 for Herdr Status Overlay (`hc exec --on <windows-machine> -- powershell.exe ...`).
 
 .DESCRIPTION
 - Uses only built-in PowerShell HTTP APIs (inherits Windows corporate CA trust store).
 - Requires HTTPS and disables redirects so PRIVATE-TOKEN is never sent off-origin.
-- Only checks MRs with `state=opened&scope=created_by_me` (follows X-Next-Page pagination).
+- Checks open MRs and confirms the final state of previously open MRs that disappear.
 - Caches per-MR metadata locally (with checkpoint saves and volatile-pipeline / TTL refresh).
 - Auth: reads `$env:GITLAB_TOKEN` (or `-TokenEnv`), falling back to `glab config get token --host <host>`.
 #>
@@ -478,6 +478,36 @@ foreach ($mr in $openMRs) {
     }
 }
 
+foreach ($key in $cache.entries.Keys) {
+    if ($nextEntries.ContainsKey($key) -or $key -notmatch '^([0-9]+)!([0-9]+)$') { continue }
+    $previous = $cache.entries[$key]
+    if ($previous.cache_key -eq "merged") {
+        # Replay once in case the previous SSH response was lost.
+        $results.Add($previous.result)
+        continue
+    }
+    try {
+        $final = Invoke-GitLabGet "/projects/$($Matches[1])/merge_requests/$($Matches[2])"
+    } catch {
+        if ($_.Exception.Response.StatusCode -in 403, 404) { continue }
+        throw
+    }
+    if ($final.state -eq "merged") {
+        $merged = [ordered]@{
+            project_id = [int]$final.project_id
+            iid        = [int]$final.iid
+            repo       = Get-RepoName $final
+            reasons    = @("merged")
+            updated_at = Format-IsoTimestamp $final.merged_at
+        }
+        $results.Add($merged)
+        $nextEntries[$key] = @{ cache_key = "merged"; result = $merged }
+    } elseif ($final.state -in "opened", "locked") {
+        # A merge can temporarily lock the MR. Keep its signals until the state settles.
+        $nextEntries[$key] = $previous
+        if ($null -ne $previous.result) { $results.Add($previous.result) }
+    }
+}
 $cache.entries = $nextEntries
 Save-CacheFile $cache $CacheFile
 
