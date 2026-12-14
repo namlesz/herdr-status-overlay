@@ -834,6 +834,11 @@ struct OverlayLayoutCheck {
             MergeRequestAttention(id: "42!151", iid: 151, repo: "web-app",
                                   reasons: [.readyToMerge], detail: nil, updatedAt: "2026-12-11T10:05:00Z")
         ]
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        controller.mrPasteboard = pasteboard
+        let mrLink = "https://git.test/team/payments-api/-/merge_requests/142"
+        controller.mrLinkForItem = { $0 == mrItems[0] ? mrLink : nil }
         var dismissedID: String?
         var dismissedFP: String?
         controller.onDismissMR = { id, fp in
@@ -867,6 +872,16 @@ struct OverlayLayoutCheck {
                 && firstMRRow.accessibilityLabel()?.contains("comment (Jan)") == true,
                 "MR row shows MR number, repo name, and concise action")
         let mrLoc = firstMRRow.convert(NSPoint(x: firstMRRow.bounds.midX, y: firstMRRow.bounds.midY), to: nil)
+        let jumpsBeforeMR = quickJumpCalled
+        sendCmdClick(at: mrLoc)
+        require(pasteboard.string(forType: .string) == mrLink && dismissedID == nil && quickJumpCalled == jumpsBeforeMR,
+                "Command-click copies the MR URL without dismissing or jumping to Herdr")
+        let legacyRow = mrRows[1] as! NSStackView
+        let legacyLoc = legacyRow.convert(NSPoint(x: legacyRow.bounds.midX, y: legacyRow.bounds.midY), to: nil)
+        sendCmdClick(at: legacyLoc)
+        require(quickJumpCalled == jumpsBeforeMR + 1 && dismissedID == nil &&
+                legacyRow.toolTip?.contains("⌘") == false && pasteboard.string(forType: .string) == mrLink,
+                "rows without a validated link retain Quick Jump and leave the clipboard untouched")
         let mrClickDown = NSEvent.mouseEvent(with: .leftMouseDown, location: mrLoc, modifierFlags: [],
                                              timestamp: 0, windowNumber: panel.windowNumber, context: nil,
                                              eventNumber: 0, clickCount: 1, pressure: 0)!

@@ -104,15 +104,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var timer: Timer?
     private var stopping = false
     private let focusQueue = DispatchQueue(label: "overlay.focus")
-    private let notificationQueue = DispatchQueue(label: "overlay.notifications")
     /// Main thread only.
     private var focusing = false
     private let focusRunner: ProcessRunner = {
-        var limits = RunLimits()
-        limits.timeout = 5
-        return ProcessRunner(limits: limits)
-    }()
-    private let notificationRunner: ProcessRunner = {
         var limits = RunLimits()
         limits.timeout = 5
         return ProcessRunner(limits: limits)
@@ -122,7 +116,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let model = OverlayModel(sources: [.local])
         self.model = model
         eventSource = CoreEventSource(environment: environment, expectedPID: corePID, model: model)
-        switch MergeRequestConfig.load(stateDirectory: stateDirectory, environment: environment) {
+        let mrConfig = MergeRequestConfig.load(stateDirectory: stateDirectory, environment: environment)
+        switch mrConfig {
         case .disabled:
             mrPoller = nil
             latestMRSnapshot = .disabled
@@ -138,6 +133,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         panel = PanelController(stateFile: stateDirectory.appendingPathComponent("panel.json"))
         super.init()
+        if case .configured(let config) = mrConfig {
+            panel.mrLinkForItem = config.validatedURL(for:)
+        }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -191,9 +189,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.updateStatusItemAppearance()
                 }
             }
-            mrPoller.onNotify = { [weak self] notifications in
-                self?.deliverNotifications(notifications)
-            }
             mrPoller.start()
         }
         eventSource.start()
@@ -215,7 +210,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         stopping = true
         timer?.invalidate()
         focusRunner.cancel()
-        notificationRunner.cancel()
         mrPoller?.stop()
         eventSource.stop()
         _ = mrPoller?.drain(timeout: 2)
@@ -225,15 +219,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         exit(0)
     }
 
-    private func deliverNotifications(_ notifications: [MergeRequestNotification]) {
-        notificationQueue.async { [notificationRunner] in
-            for note in notifications {
-                if case .cancelled = notificationRunner.run(note.osascriptArguments()) { return }
-            }
-        }
-    }
-
-    /// Universal Command-click target: focus the highest-priority row, or just activate Herdr when idle.
     private func quickJump(to row: RowView?) {
         if let row {
             open(row)

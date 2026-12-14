@@ -272,7 +272,7 @@ foreach ($mr in $openMRs) {
     $notesCount = if ($null -ne $mr.user_notes_count) { [int]$mr.user_notes_count } else { 0 }
     $updatedAt = Format-IsoTimestamp $mr.updated_at
     $sha = [string]$mr.sha
-    $cacheKey = "v2|$updatedAt|$notesCount|$detailStatus|$hasConflicts|$isDraft|$sha"
+    $cacheKey = "v3|$updatedAt|$notesCount|$detailStatus|$hasConflicts|$isDraft|$sha"
 
     $cached = $cache.entries[$key]
     $canReuseCache = $false
@@ -453,6 +453,7 @@ foreach ($mr in $openMRs) {
                 project_id     = [int]$mr.project_id
                 iid            = [int]$mr.iid
                 repo           = Get-RepoName $details
+                web_url        = [string]$details.web_url
                 reasons        = [string[]]$reasons.ToArray()
                 detail         = $commentAuthor
                 updated_at     = $updatedAt
@@ -497,6 +498,7 @@ foreach ($key in $cache.entries.Keys) {
             project_id = [int]$final.project_id
             iid        = [int]$final.iid
             repo       = Get-RepoName $final
+            web_url    = [string]$final.web_url
             reasons    = @("merged")
             updated_at = Format-IsoTimestamp $final.merged_at
         }

@@ -145,9 +145,8 @@ func checkMergeRequestMonitor() {
         let mr2 = MergeRequestAttention(id: "10!201", iid: 201, repo: "web-app",
                                         reasons: [.readyToMerge], detail: nil, updatedAt: "2026-12-11T10:01:00Z")
         var tracker = MergeRequestTracker()
-        let firstAlerts = tracker.apply([mr1, mr2])
-        check(firstAlerts.map(\.iid) == [142, 201], "initial appearance triggers notifications for blocking and ready MRs")
-        check(tracker.apply([mr1, mr2]).isEmpty, "unchanged poll does not repeat notifications")
+        tracker.apply([mr1, mr2])
+        check(tracker.visibleItems.map(\.iid) == [142, 201], "blocking and ready MRs appear together")
 
         check(tracker.dismiss(id: "12!142", fingerprint: "stale-fp") == false,
               "dismissing with a stale fingerprint does not hide a newer MR revision")
@@ -155,27 +154,27 @@ func checkMergeRequestMonitor() {
               "dismissing active MR with matching fingerprint succeeds")
         check(tracker.visibleItems.map(\.iid) == [201] && tracker.dismissedCount == 1,
               "dismissed MR hidden from visible list")
-        check(tracker.apply([mr1, mr2]).isEmpty && tracker.visibleItems.map(\.iid) == [201],
+        tracker.apply([mr1, mr2])
+        check(tracker.visibleItems.map(\.iid) == [201],
               "unchanged poll keeps dismissed MR hidden")
 
         // Persist and reload across simulated restart
         MergeRequestTracker.savePersisted(tracker.persistedState, to: stateFile)
         var reloaded = MergeRequestTracker(persisted: MergeRequestTracker.loadPersisted(from: stateFile))
-        check(reloaded.apply([mr1, mr2]).isEmpty && reloaded.visibleItems.map(\.iid) == [201],
-              "reloaded tracker preserves dismissals and prevents duplicate notifications")
+        reloaded.apply([mr1, mr2])
+        check(reloaded.visibleItems.map(\.iid) == [201],
+              "reloaded tracker preserves dismissals")
 
-        // MR gets a new update -> auto-restored and notifies again!
         let mr1Updated = MergeRequestAttention(id: "12!142", iid: 142, repo: "payments-api",
                                                reasons: [.comment, .pipelineFailed], detail: "Anna",
                                                updatedAt: "2026-12-11T10:10:00Z")
-        let nextAlerts = reloaded.apply([mr1Updated, mr2])
-        check(nextAlerts.map(\.iid) == [142] && reloaded.visibleItems.map(\.iid) == [142, 201] && reloaded.dismissedCount == 0,
-              "updated MR auto-restores from dismissal and fires a fresh notification")
+        reloaded.apply([mr1Updated, mr2])
+        check(reloaded.visibleItems.map(\.iid) == [142, 201] && reloaded.dismissedCount == 0,
+              "updated MR auto-restores from dismissal")
 
-        // Clear dismissed restores without re-notifying
         _ = reloaded.dismiss(id: "10!201")
-        check(reloaded.clearDismissed() && reloaded.visibleItems.count == 2 && reloaded.apply([mr1Updated, mr2]).isEmpty,
-              "clearing dismissed MRs restores visibility without re-firing old notifications")
+        check(reloaded.clearDismissed() && reloaded.visibleItems.count == 2,
+              "clearing dismissed MRs restores visibility")
 
         // Legacy string-based state file degrades gracefully instead of crashing
         let legacyStateFile = dir.appendingPathComponent("legacy-mr-state.json")
@@ -196,11 +195,10 @@ func checkMergeRequestMonitor() {
             commentTokens: ["t:100:2026-12-11T09:50:00.000Z", "t:200:2026-12-11T10:00:00.000Z"],
             pipelineToken: "900:2026-12-11T09:58:00.000Z"
         )
-        let first = tracker.apply([baseMR])
-        check(first.count == 1 && first[0].iid == 500, "multi-reason MR produces a single initial alert")
+        tracker.apply([baseMR])
+        check(tracker.visibleItems == [baseMR], "multi-reason MR has one row")
         check(tracker.dismiss(id: "12!500", fingerprint: baseMR.fingerprint), "dismisses multi-reason MR")
 
-        // Unrelated MR metadata update (e.g. description/label edit bumps updated_at) must not re-alert or un-dismiss.
         let metadataOnlyUpdate = MergeRequestAttention(
             id: "12!500", iid: 500, repo: "checkout",
             reasons: [.comment, .pipelineFailed, .conflict],
@@ -209,8 +207,9 @@ func checkMergeRequestMonitor() {
             commentTokens: ["t:100:2026-12-11T09:50:00.000Z", "t:200:2026-12-11T10:00:00.000Z"],
             pipelineToken: "900:2026-12-11T09:58:00.000Z"
         )
-        check(tracker.apply([metadataOnlyUpdate]).isEmpty && tracker.visibleItems.isEmpty && tracker.dismissedCount == 1,
-              "unrelated MR updated_at change neither re-notifies nor restores dismissed MR")
+        tracker.apply([metadataOnlyUpdate])
+        check(tracker.visibleItems.isEmpty && tracker.dismissedCount == 1,
+              "unrelated MR updated_at change keeps MR dismissed")
 
         // Resolving one of two comment threads (closing newer Anna thread, leaving older Jan thread) stays quiet.
         let resolvedOneThread = MergeRequestAttention(
@@ -221,8 +220,9 @@ func checkMergeRequestMonitor() {
             commentTokens: ["t:100:2026-12-11T09:50:00.000Z"],
             pipelineToken: "900:2026-12-11T09:58:00.000Z"
         )
-        check(tracker.apply([resolvedOneThread]).isEmpty && tracker.visibleItems.isEmpty && tracker.dismissedCount == 1,
-              "resolving one of multiple comment threads neither re-notifies nor un-dismisses")
+        tracker.apply([resolvedOneThread])
+        check(tracker.visibleItems.isEmpty && tracker.dismissedCount == 1,
+              "resolving one of multiple comment threads keeps MR dismissed")
 
         // Fixing conflict while comment + pipeline failure remain stays quiet (subset of seen signals).
         let fixedConflict = MergeRequestAttention(
@@ -233,10 +233,10 @@ func checkMergeRequestMonitor() {
             commentTokens: ["t:100:2026-12-11T09:50:00.000Z"],
             pipelineToken: "900:2026-12-11T09:58:00.000Z"
         )
-        check(tracker.apply([fixedConflict]).isEmpty && tracker.visibleItems.isEmpty && tracker.dismissedCount == 1,
-              "fixing one of multiple reasons neither re-notifies nor un-dismisses")
+        tracker.apply([fixedConflict])
+        check(tracker.visibleItems.isEmpty && tracker.dismissedCount == 1,
+              "fixing one of multiple reasons keeps MR dismissed")
 
-        // Editing an existing old comment (note 100 updated_at advances) MUST auto-restore and notify!
         let editedOldComment = MergeRequestAttention(
             id: "12!500", iid: 500, repo: "checkout",
             reasons: [.comment, .pipelineFailed],
@@ -245,11 +245,10 @@ func checkMergeRequestMonitor() {
             commentTokens: ["t:100:2026-12-11T10:08:00.000Z"],
             pipelineToken: "900:2026-12-11T09:58:00.000Z"
         )
-        let editAlert = tracker.apply([editedOldComment])
-        check(editAlert.map(\.iid) == [500] && tracker.visibleItems.map(\.iid) == [500] && tracker.dismissedCount == 0,
-              "editing an existing active comment auto-restores and fires a fresh notification")
+        tracker.apply([editedOldComment])
+        check(tracker.visibleItems.map(\.iid) == [500] && tracker.dismissedCount == 0,
+              "editing an existing active comment auto-restores")
 
-        // Dismiss again, then conflict returns after having been resolved -> MUST notify!
         check(tracker.dismiss(id: "12!500", fingerprint: editedOldComment.fingerprint), "dismisses after comment edit")
         let conflictReturned = MergeRequestAttention(
             id: "12!500", iid: 500, repo: "checkout",
@@ -259,11 +258,10 @@ func checkMergeRequestMonitor() {
             commentTokens: ["t:100:2026-12-11T10:08:00.000Z"],
             pipelineToken: "900:2026-12-11T09:58:00.000Z"
         )
-        let conflictAlert = tracker.apply([conflictReturned])
-        check(conflictAlert.map(\.iid) == [500] && tracker.visibleItems.map(\.iid) == [500],
-              "returning conflict after resolution auto-restores and notifies")
+        tracker.apply([conflictReturned])
+        check(tracker.visibleItems.map(\.iid) == [500],
+              "returning conflict after resolution auto-restores")
 
-        // Dismiss again, then same pipeline job retried and failed (new pipeline_token timestamp) -> MUST notify!
         check(tracker.dismiss(id: "12!500", fingerprint: conflictReturned.fingerprint), "dismisses after returning conflict")
         let retriedPipelineFailed = MergeRequestAttention(
             id: "12!500", iid: 500, repo: "checkout",
@@ -273,11 +271,10 @@ func checkMergeRequestMonitor() {
             commentTokens: ["t:100:2026-12-11T10:08:00.000Z"],
             pipelineToken: "900:2026-12-11T10:12:00.000Z"
         )
-        let pipeAlert = tracker.apply([retriedPipelineFailed])
-        check(pipeAlert.map(\.iid) == [500] && tracker.visibleItems.map(\.iid) == [500],
-              "new or retried pipeline failure auto-restores and notifies")
+        tracker.apply([retriedPipelineFailed])
+        check(tracker.visibleItems.map(\.iid) == [500],
+              "new or retried pipeline failure auto-restores")
 
-        // Re-opening previously resolved thread 200 -> MUST notify!
         check(tracker.dismiss(id: "12!500", fingerprint: retriedPipelineFailed.fingerprint), "dismisses after pipeline failure")
         let reopenedThread = MergeRequestAttention(
             id: "12!500", iid: 500, repo: "checkout",
@@ -287,71 +284,78 @@ func checkMergeRequestMonitor() {
             commentTokens: ["t:100:2026-12-11T10:08:00.000Z", "t:200:2026-12-11T10:00:00.000Z"],
             pipelineToken: "900:2026-12-11T10:12:00.000Z"
         )
-        check(tracker.apply([reopenedThread]).map(\.iid) == [500] && tracker.visibleItems.map(\.iid) == [500],
-              "re-opening a previously resolved thread auto-restores and notifies")
+        tracker.apply([reopenedThread])
+        check(tracker.visibleItems.map(\.iid) == [500],
+              "re-opening a previously resolved thread auto-restores")
 
-        // Without dismissal: fixing reasons one by one never duplicates notifications until a new reason arrives (ready_to_merge).
         let onlyConflict = MergeRequestAttention(
             id: "12!500", iid: 500, repo: "checkout",
             reasons: [.conflict],
             updatedAt: "2026-12-11T10:16:00Z"
         )
-        check(tracker.apply([onlyConflict]).isEmpty, "reducing active reasons without dismissal never repeats notifications")
+        tracker.apply([onlyConflict])
+        check(tracker.visibleItems == [onlyConflict], "visible row reflects onlyConflict")
         let nowReady = MergeRequestAttention(
             id: "12!500", iid: 500, repo: "checkout",
             reasons: [.readyToMerge],
             updatedAt: "2026-12-11T10:18:00Z"
         )
-        check(tracker.apply([nowReady]).map(\.iid) == [500], "transitioning to ready_to_merge fires a fresh notification")
+        tracker.apply([nowReady])
+        check(tracker.visibleItems == [nowReady], "visible row reflects nowReady")
     }
 
-    // A merge is a terminal event, independent of ready-to-merge notifications.
+    // A merge is a terminal event.
     do {
         let data = Data(#"{"version":1,"merge_requests":[{"project_id":2,"iid":88,"repo":"ui","reasons":["merged"]}]}"#.utf8)
         let items = try MergeRequestParser.parse(data)
-        var tracker = MergeRequestTracker(notifyOnReady: false)
+        var tracker = MergeRequestTracker()
         let ready = MergeRequestAttention(id: "2!88", iid: 88, repo: "ui", reasons: [.readyToMerge], updatedAt: "t")
-        _ = tracker.apply([ready])
+        tracker.apply([ready])
         _ = tracker.dismiss(id: ready.id)
-        let notes = MergeRequestNotification.make(for: tracker.apply(items))
-        check(notes.first?.title == "Merge Request !88 merged", "merge supersedes dismissed ready signal")
-        check(tracker.apply(items).isEmpty, "merge replay does not notify twice")
+        tracker.apply(items)
+        check(tracker.visibleItems == items, "merge supersedes dismissed ready signal")
+        tracker.apply(items)
+        check(tracker.visibleItems == items, "merge replay does not duplicate rows")
         let state = try JSONEncoder().encode(tracker.persistedState)
         var restored = MergeRequestTracker(persisted: try JSONDecoder().decode(MergeRequestTracker.PersistedState.self, from: state))
-        check(restored.apply([]).isEmpty && restored.visibleItems == items, "merged row survives restart and empty polls")
+        restored.apply([])
+        check(restored.visibleItems == items, "merged row survives restart and empty polls")
         let snapshot = MergeRequestSnapshot(state: .ok, items: restored.visibleItems)
         check(snapshot.totalCount == 1 && snapshot.blockingCount == 0 && snapshot.readyCount == 0,
               "merged row counts toward attention without being blocking or ready")
         _ = restored.dismiss(id: ready.id)
-        check(restored.apply(items).isEmpty && restored.visibleItems.isEmpty, "dismissed merge stays hidden on replay")
+        restored.apply(items)
+        check(restored.visibleItems.isEmpty, "dismissed merge stays hidden on replay")
         check(MergeRequestTracker(persisted: restored.persistedState).visibleItems.isEmpty, "dismissed merge stays hidden after restart")
     } catch {
         check(false, "merge transition: \(error)")
     }
 
-    // 4. Notification formatting and injection-safe osascript argv
+    // 4. Only copy links from the configured GitLab.
     do {
-        let commentMR = MergeRequestAttention(id: "1!77", iid: 77, repo: "core\"svc",
-                                              reasons: [.comment], detail: "O'Connor", updatedAt: "t1")
-        let readyMR = MergeRequestAttention(id: "2!88", iid: 88, repo: "ui",
-                                            reasons: [.readyToMerge], detail: nil, updatedAt: "t2")
-        let notes = MergeRequestNotification.make(for: [commentMR, readyMR])
-        check(notes.count == 2, "up to 3 MRs produce individual notifications with MR numbers")
-        check(notes[0].title == "Merge Request !77 needs attention" && notes[0].subtitle == "core\"svc"
-              && notes[0].body == "comment (O'Connor)", "blocking notification carries MR number, repo, and reason")
-        check(notes[1].title == "Merge Request !88 ready to merge" && notes[1].body == "ready to merge",
-              "ready notification uses ready-to-merge wording")
-        let argv = notes[0].osascriptArguments()
-        check(argv.first == "/usr/bin/osascript" && argv.suffix(3) == [notes[0].body, notes[0].title, notes[0].subtitle],
-              "osascript passes user text strictly via argv without interpolating into AppleScript source")
-
-        let many = (1...5).map {
-            MergeRequestAttention(id: "1!\($0)", iid: $0, repo: "repo", reasons: [.comment], updatedAt: "t")
+        let configData = Data(#"{"machine":"win","scriptPath":"check.ps1","gitlabUrl":"https://git.test:8443","notificationsEnabled":true,"notifyOnReady":true,"hcBinPath":"/fake/hc"}"#.utf8)
+        guard case .configured(let config) = MergeRequestConfig.parse(configData) else {
+            check(false, "old config still loads")
+            return
         }
-        let grouped = MergeRequestNotification.make(for: many)
-        check(grouped.count == 1 && grouped[0].title == "5 Merge Requests need attention"
-              && grouped[0].subtitle == "!1, !2, !3, !4…",
-              "more than 3 simultaneous alerts collapse into one summary notification")
+        let url = "https://git.test:8443/team/sub/repo/-/merge_requests/88"
+        let data = Data(#"{"merge_requests":[{"iid":88,"repo":"repo","web_url":"\#(url)","reasons":["merged"]}]}"#.utf8)
+        let item = try MergeRequestParser.parse(data)[0]
+        check(config.validatedURL(for: item) == url, "preserves the exact MR link for copying")
+        for bad in [nil, "http://git.test:8443/team/repo/-/merge_requests/88",
+                    "https://git.test.evil:8443/team/repo/-/merge_requests/88",
+                    "https://git.test/team/repo/-/merge_requests/88", url + "1", url + "?x",
+                    url.replacingOccurrences(of: "team", with: ".."),
+                    url.replacingOccurrences(of: "team", with: "';exit; '")] {
+            let unsafe = MergeRequestAttention(id: "1!88", iid: 88, repo: "repo", reasons: [.comment],
+                                               updatedAt: "", webURL: bad)
+            check(config.validatedURL(for: unsafe) == nil, "missing or unsafe link rejected")
+        }
+        let oldState = Data(#"{"dismissed":{"1!88":["comment"]},"notified":{"1!88":["comment"]}}"#.utf8)
+        let saved = try JSONDecoder().decode(MergeRequestTracker.PersistedState.self, from: oldState)
+        check(saved.dismissed["1!88"] == ["comment"], "keeps dismissals from previous releases")
+    } catch {
+        check(false, "MR open: \(error)")
     }
 
     // 5. Poller lifecycle with fake command runner (no live Herdr/SSH)
@@ -361,16 +365,12 @@ func checkMergeRequestMonitor() {
             command: ["fake-mr-check"],
             pollIntervalSeconds: 60,
             timeoutSeconds: 5,
-            notificationsEnabled: true,
-            notifyOnReady: true,
             hcBinPath: "/fake/hc"
         )
         let lock = NSLock()
         var invocations: [[String]] = []
         var snapshots: [MergeRequestSnapshot] = []
-        var deliveredNotifications: [[MergeRequestNotification]] = []
         let gotPoll = DispatchSemaphore(value: 0)
-        let gotNotify = DispatchSemaphore(value: 0)
 
         let poller = MergeRequestPoller(config: cfg, runCommand: { argv in
             lock.lock()
@@ -386,12 +386,6 @@ func checkMergeRequestMonitor() {
             lock.unlock()
             if isOK { gotPoll.signal() }
         }
-        poller.onNotify = { notes in
-            lock.lock()
-            deliveredNotifications.append(notes)
-            lock.unlock()
-            gotNotify.signal()
-        }
 
         poller.start()
         usleep(80_000)
@@ -403,16 +397,12 @@ func checkMergeRequestMonitor() {
 
         poller.updateMachineAvailability(MachineAvailability(known: ["work-win"], connected: ["work-win"]))
         check(gotPoll.wait(timeout: .now() + 2) == .success, "poller polls immediately once target machine connects")
-        check(gotNotify.wait(timeout: .now() + 2) == .success, "poller emits native notification payload on new MR")
 
         lock.lock()
         let firstArgv = invocations.first
-        let firstNotify = deliveredNotifications.first?.first
         lock.unlock()
         check(firstArgv == ["/fake/hc", "exec", "--on", "work-win", "--timeout", "5", "--", "fake-mr-check"],
               "poller invokes hc exec --on <machine> --timeout <N> -- <command>")
-        check(firstNotify?.title == "Merge Request !305 needs attention" && firstNotify?.subtitle == "billing",
-              "notification payload matches parsed MR")
 
         let itemFP = poller.snapshot().items.first?.fingerprint
         // Disconnect before dismissal must NOT republish offline rows under waitingForMachine.
@@ -437,7 +427,7 @@ func checkMergeRequestMonitor() {
         defer { try? FileManager.default.removeItem(at: file) }
         let merged = MergeRequestAttention(id: "5!306", iid: 306, repo: "billing", reasons: [.merged], updatedAt: "t")
         var tracker = MergeRequestTracker()
-        _ = tracker.apply([merged])
+        tracker.apply([merged])
         MergeRequestTracker.savePersisted(tracker.persistedState, to: file)
         let offline = MergeRequestPoller(config: cfg, stateFile: file)
         check(offline.snapshot().items == [merged], "persisted merge is visible before connecting")

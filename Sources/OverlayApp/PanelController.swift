@@ -6,13 +6,20 @@ import QuartzCore
 
 private final class OverlayPanel: NSPanel {
     var onCommandClick: (() -> Void)?
-    private var cmdClick: (start: NSPoint, cancelled: Bool)?
+    private var cmdClick: (start: NSPoint, row: ClickableRow?, cancelled: Bool)?
+
+    private func commandRow(at point: NSPoint) -> ClickableRow? {
+        guard let row = contentView?.hitTest(point) as? ClickableRow, row.onCopyLink != nil else { return nil }
+        return row
+    }
 
     override func sendEvent(_ event: NSEvent) {
         switch event.type {
+        case .flagsChanged:
+            commandRow(at: mouseLocationOutsideOfEventStream)?.showCopyHint(event.modifierFlags.contains(.command))
         case .leftMouseDown where event.modifierFlags.contains(.command):
             if contentView?.bounds.contains(event.locationInWindow) == true {
-                cmdClick = (event.locationInWindow, false)
+                cmdClick = (event.locationInWindow, commandRow(at: event.locationInWindow), false)
                 return
             }
         case .leftMouseDragged where cmdClick != nil:
@@ -29,7 +36,8 @@ private final class OverlayPanel: NSPanel {
             let state = cmdClick!
             cmdClick = nil
             if !state.cancelled, contentView?.bounds.contains(event.locationInWindow) == true {
-                onCommandClick?()
+                guard state.row === commandRow(at: event.locationInWindow) else { return }
+                if let row = state.row { row.onCopyLink?() } else { onCommandClick?() }
             }
             return
         case .rightMouseDown, .otherMouseDown:
@@ -562,6 +570,18 @@ private final class ClickableRow: NSStackView {
     private var blockedAccentVisible = false
     private var focusingActive = false
     var onClick: (() -> Void)?
+    var onCopyLink: (() -> Void)?
+    var copyHint: ((Bool) -> Void)?
+
+    func showCopyHint(_ active: Bool) { copyHint?(active && hovered) }
+
+    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+        guard let onCopyLink else { return nil }
+        return [NSAccessibilityCustomAction(name: "Copy merge request link") {
+            onCopyLink()
+            return true
+        }]
+    }
     var onContextMenu: (() -> NSMenu?)?
 
     override var mouseDownCanMoveWindow: Bool { false }
@@ -588,11 +608,13 @@ private final class ClickableRow: NSStackView {
     }
     override func mouseEntered(with event: NSEvent) {
         hovered = true
+        showCopyHint(event.modifierFlags.contains(.command))
         NSCursor.pointingHand.set()
         showHighlight(true)
     }
     override func mouseExited(with event: NSEvent) {
         hovered = false
+        showCopyHint(false)
         NSCursor.arrow.set()
         showHighlight(false)
     }
@@ -818,7 +840,9 @@ final class PanelController: NSObject, NSWindowDelegate {
     var onSelect: ((RowView) -> Void)?
     /// Called on the main thread when the user clicks an MR row to dismiss that revision until its next change.
     var onDismissMR: ((String, String) -> Void)?
-    /// Called on the main thread on universal Command-click with the highest-priority row (or nil to just activate Herdr).
+    var mrLinkForItem: ((MergeRequestAttention) -> String?)?
+    var mrPasteboard: NSPasteboard = .general
+    /// Command-click outside linked MR rows focuses the highest-priority agent, or activates Herdr if idle.
     var onQuickJump: ((RowView?) -> Void)?
     /// Builds a right-click context menu for the mascot, compact badge, and panel.
     var contextMenuProvider: (() -> NSMenu)?
@@ -2099,16 +2123,32 @@ final class PanelController: NSObject, NSWindowDelegate {
         details.alignment = .leading
         details.spacing = 2
         let staleText = stale ? " (stale)" : ""
-        details.toolTip = "!\(item.iid) · \(item.repo) — \(item.actionText)\(staleText). Click to dismiss until next update."
+        let link = mrLinkForItem?(item)
+        let copyHint = link == nil ? "" : " ⌘ Click to copy link."
+        details.toolTip = "!\(item.iid) · \(item.repo) — \(item.actionText)\(staleText). Click to dismiss until next update.\(copyHint)"
         details.setAccessibilityElement(true)
         details.setAccessibilityRole(.button)
         details.setAccessibilityLabel("Merge Request !\(item.iid), \(item.repo), \(item.actionText)\(stale ? ", stale data" : "")")
-        details.setAccessibilityHelp("Dismiss until next update")
+        details.setAccessibilityHelp("Dismiss until next update.\(copyHint)")
         details.onClick = { [weak self] in self?.onDismissMR?(item.id, item.fingerprint) }
         details.onContextMenu = { [weak self] in self?.contextMenuProvider?() }
         details.setBlockedAccent(!stale, color: color)
         line.widthAnchor.constraint(equalTo: details.widthAnchor).isActive = true
-        addActivity(item.actionText, to: details)
+        let activity = addActivity(item.actionText, to: details)
+        if let link {
+            let original = icon.image
+            details.copyHint = { active in
+                icon.image = active ? NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: nil) : original
+            }
+            details.onCopyLink = { [weak activity, mrPasteboard] in
+                mrPasteboard.clearContents()
+                let copied = mrPasteboard.setString(link, forType: .string)
+                activity?.stringValue = copied ? "Link copied" : "Could not copy link"
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak activity] in
+                    activity?.stringValue = item.actionText
+                }
+            }
+        }
         return details
     }
 
@@ -2159,7 +2199,8 @@ final class PanelController: NSObject, NSWindowDelegate {
     private func rowDetail(_ row: RowView) -> String? {
         row.activity == row.label ? nil : row.activity
     }
-    private func addActivity(_ activity: String, to details: ClickableRow) {
+    @discardableResult
+    private func addActivity(_ activity: String, to details: ClickableRow) -> NSTextField {
         let field = label(activity, size: 12, secondary: true)
         field.toolTip = activity
         let line = NSStackView(views: [NSView(), field])
@@ -2169,6 +2210,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         details.addArrangedSubview(line)
         line.widthAnchor.constraint(equalTo: details.widthAnchor).isActive = true
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return field
     }
 
     private func updateRow(_ details: ClickableRow, row: RowView, stale: Bool, previous: RowView?, previousStale: Bool?) {

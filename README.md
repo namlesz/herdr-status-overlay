@@ -1,6 +1,6 @@
 # Herdr Status Overlay
 
-A macOS floating panel for local and remote Herdr agents. The overlay observes an existing Herdr core; it does not start or manage it.
+A floating macOS panel for local and remote Herdr agents. See which agents are working, blocked, or finished, and jump to a pane without searching through tabs. Optional integrations show Pi background jobs and GitLab merge requests (MRs). The overlay observes an existing Herdr core; it does not start or manage it.
 
 ## Quick start
 
@@ -14,6 +14,17 @@ bin/open-overlay
 If needed, set `HERDR_OVERLAY_SOCKET_PATH` to an existing core socket. To move panel settings and logs, set `HERDR_OVERLAY_STATE_DIR`; otherwise they live under `$XDG_STATE_HOME/herdr-status-overlay` or `~/Library/Application Support/HerdrStatusOverlay`.
 
 For optional login autostart, run `bin/install-autostart` after the release build. To remove it, run `bin/uninstall-autostart`.
+
+## Controls
+
+| Gesture | Action |
+| --- | --- |
+| Click an agent | Focus its pane in Herdr. |
+| Click an MR | Dismiss it without changing anything in GitLab. |
+| ⌘ + click an MR with a link | Copy its URL to the Mac clipboard without dismissing it. |
+| ⌘ + click anywhere else | Jump to the highest-priority agent (blocked, unread done, then working), or activate Herdr when idle. |
+| Drag the dog | Move the panel. |
+| Right-click the dog or badge | Open the same controls as the menu bar icon, including auto-hide, position, size, and badge opacity. |
 
 ## Optional Pi integration
 
@@ -50,21 +61,30 @@ hc exec --on <machine> -- powershell.exe -NoProfile -ExecutionPolicy Bypass -Fil
   "scriptPath": "C:/Users/you/.herdr/gitlab-mr-check.ps1",
   "gitlabUrl": "https://gitlab.company.local",
   "pollIntervalSeconds": 90,
-  "timeoutSeconds": 45,
-  "notificationsEnabled": true,
-  "notifyOnReady": true
+  "timeoutSeconds": 45
 }
 ```
 
-Optional keys: `command` (explicit argv array instead of `scriptPath`/`gitlabUrl` — e.g. `["pwsh", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "C:/Users/you/.herdr/gitlab-mr-check.ps1", "-GitLabUrl", "https://gitlab.company.local"]` to use PowerShell 7 instead of Windows PowerShell 5.1 `powershell.exe`), `hcBinPath` (otherwise resolved via `HERDR_HC_BIN_PATH`, `PATH`, or `~/.local/bin/hc`), or omit `machine` to run locally. `pollIntervalSeconds` is clamped to `30...3600` and `timeoutSeconds` to `5...120`.
+Restart the overlay after editing the config. When upgrading, also replace the Windows checker so it returns `web_url`. Existing dismissals are preserved. Old notification settings are ignored.
+
+- For PowerShell 7, replace `scriptPath` with `"command": ["pwsh", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "C:/Users/you/.herdr/gitlab-mr-check.ps1", "-GitLabUrl", "https://gitlab.company.local"]`. Keep the matching top-level `gitlabUrl` for link validation.
+- Omit `machine` to run locally. For remote execution, set `hcBinPath` to override discovery via `HERDR_HC_BIN_PATH`, `PATH`, or `~/.local/bin/hc`.
+- Polling intervals are clamped to 30–3600 seconds and timeouts to 5–120 seconds.
 
 ### What it reports
 
 - **Blocking / action needed (orange badge):** unresolved review threads where the latest reply is from someone else, new top-level comments on non-mergeable MRs, requested changes, failed pipelines, or merge conflicts / needs rebase.
 - **Ready to merge (green badge):** non-draft MRs with no conflicts or blocking items, a green (`success`) pipeline, and at least one approval.
-- **Merged (green row):** when a previously observed open MR disappears, the checker confirms its state with GitLab. A merge triggers one notification (if notifications are enabled) and stays in the expanded card across polls and restarts until clicked. It counts toward the attention badge until dismissed. Closed MRs and historical merges are ignored. Existing installations must also replace `gitlab-mr-check.ps1` on the remote machine.
+- **Merged (green row):** when a previously observed open MR disappears, the checker confirms its state with GitLab. A merged MR stays in the card and counter across polls and restarts until dismissed. Closed MRs and historical merges are ignored.
 - **Low API load:** the checker follows `X-Next-Page` pagination and caches unchanged MRs locally (checkpointed on disk), refreshing automatically on MR updates, volatile/in-flight/failed pipelines, or every 5 minutes.
-- **Overlay & notifications:** shows a compact MR counter badge (keeping auto-hide visible while MRs need attention), lists minimal details (`!iid`, repo, action) in a separate `Merge Requests` card when expanded, and fires native macOS notifications only on new attention signals (new reasons, new/edited comments from others, or new/retried failed pipelines — fixing items one by one or editing unrelated MR metadata will not duplicate alerts). Clicking an MR row dismisses it until a genuinely new signal appears (persisted in `gitlab-mr-state.json`); use the menu bar or right-click menu to refresh immediately or restore dismissed MRs.
+
+### Using the MR card
+
+The counter keeps the overlay visible while MRs need attention. There are no system notifications. Click a row to dismiss it until a new signal appears, such as a new comment or another failed pipeline. Dismissals are saved in `gitlab-mr-state.json`. Use the menu bar or right-click menu to refresh or restore dismissed MRs.
+
+Hold ⌘ over a linked row to see the copy icon. Click while holding ⌘ and the row briefly shows **Link copied**. Copying is local: it does not run a remote command or open a browser. In an RDP session with clipboard sharing enabled, paste into the Windows browser with Ctrl+V.
+
+Only HTTPS links under the configured `gitlabUrl` with the matching MR number are eligible. Rows without a valid link, including older saved merges, keep the usual ⌘ + click shortcut to Herdr.
 
 ## Mascot interactions
 
@@ -72,10 +92,10 @@ Hover over the expanded list and the dog points to it while a small marker pulse
 
 After at least a minute away from Herdr, the dog greets you on return if the overlay is visible; if an agent is blocked, it points toward the list without hiding the STOP sign. During a pair scene, petting shows a small heart cue instead of replacing both dogs.
 
-When no agents are working or blocked, the dog holds a blue ball while Herdr reports any unread result. Command-clicking anywhere on the overlay jumps straight to Herdr and focuses the most recent pane needing attention (blocked, then unread done, then working, or simply activates Herdr when idle). Three rapid pets trigger a happy somersault with floating hearts, and right-clicking the dog or badge opens the same controls as the menu bar icon (including live sliders and `Auto` corner-following panel position). The overlay uses pointer events inside its own panel and whether Herdr is frontmost. It does not read the screen or keyboard. With Reduce Motion on, reactions use still poses.
+When no agents are working or blocked, the dog holds a blue ball while Herdr reports any unread result. Three rapid pets trigger a somersault with floating hearts. With Reduce Motion on, reactions use still poses. The overlay uses pointer events inside its own panel and whether Herdr is frontmost. It does not capture the screen or monitor global keystrokes.
 
 ## Local checks and art
 
-Run `sh scripts/check-overlay.sh` (requires Node.js for the Pi check).
+Run `sh scripts/check-overlay.sh` (requires Node.js for the Pi check). Use fake Herdr and launch fixtures only, as described in [AGENTS.md](AGENTS.md).
 
 Regenerate mascot frames with `swift scripts/prepare-dog-assets.swift`. Use the approved references in [`Art/dog`](Art/dog), and review `.build/dog-contact-sheet.png` on both backgrounds after art changes.

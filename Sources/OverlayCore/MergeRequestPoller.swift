@@ -26,8 +26,6 @@ public final class MergeRequestPoller {
 
     /// Invoked when the visible MR snapshot changes.
     public var onChange: ((MergeRequestSnapshot) -> Void)?
-    /// Invoked when one or more MRs enter a new attention state.
-    public var onNotify: (([MergeRequestNotification]) -> Void)?
 
     public init(config: MergeRequestConfig,
                 environment: [String: String] = ProcessInfo.processInfo.environment,
@@ -48,7 +46,7 @@ public final class MergeRequestPoller {
         self.runCommand = runCommand ?? { processRunner.run($0, environment: childEnv) }
 
         let persisted = stateFile.map { MergeRequestTracker.loadPersisted(from: $0) } ?? .init()
-        self.tracker = MergeRequestTracker(persisted: persisted, notifyOnReady: config.notifyOnReady)
+        self.tracker = MergeRequestTracker(persisted: persisted)
         let initialState: MergeRequestSnapshot.State = config.machine.map { .waitingForMachine($0) } ?? .checking
         self.currentSnapshot = MergeRequestSnapshot(state: initialState, items: tracker.visibleItems)
     }
@@ -208,7 +206,7 @@ public final class MergeRequestPoller {
         case .exited(0, let stdout, _):
             do {
                 let items = try MergeRequestParser.parse(stdout)
-                let newAlerts = tracker.apply(items)
+                tracker.apply(items)
                 persistLocked()
                 let next = MergeRequestSnapshot(
                     state: .ok,
@@ -218,10 +216,6 @@ public final class MergeRequestPoller {
                 )
                 currentSnapshot = next
                 enqueuePublishLocked(next)
-                let notify = config.notificationsEnabled ? MergeRequestNotification.make(for: newAlerts) : []
-                if !notify.isEmpty, let notifyHandler = onNotify {
-                    deliveryQueue.async { notifyHandler(notify) }
-                }
                 condition.unlock()
             } catch MergeRequestParseError.oversized {
                 let next = errorSnapshot("MR response exceeded size limit")

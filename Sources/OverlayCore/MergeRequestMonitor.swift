@@ -42,10 +42,12 @@ public struct MergeRequestAttention: Codable, Equatable, Hashable {
     public let updatedAt: String
     public let commentTokens: [String]
     public let pipelineToken: String?
+    public let webURL: String?
 
     public init(id: String, iid: Int, repo: String, reasons: [MergeRequestReason],
                 detail: String? = nil, updatedAt: String,
-                commentTokens: [String] = [], pipelineToken: String? = nil) {
+                commentTokens: [String] = [], pipelineToken: String? = nil, webURL: String? = nil) {
+        self.webURL = webURL
         self.id = id
         self.iid = iid
         self.repo = repo
@@ -64,8 +66,7 @@ public struct MergeRequestAttention: Codable, Equatable, Hashable {
         reasons.min(by: { $0.sortRank < $1.sortRank }) ?? .comment
     }
 
-    /// Granular attention signals used for deduplication and dismissal so unrelated MR edits
-    /// or partial fixes never re-trigger notifications, while new issues or comment edits do.
+    /// Unrelated edits and partial fixes must not restore a dismissed MR.
     public var attentionSignals: Set<String> {
         var signals = Set<String>()
         for reason in reasons {
@@ -98,7 +99,7 @@ public struct MergeRequestAttention: Codable, Equatable, Hashable {
         attentionSignals.sorted().joined(separator: "\u{1F}")
     }
 
-    /// Compact single-line summary shown in the expanded overlay row and notification body.
+    /// Compact single-line summary shown in the expanded overlay row.
     public var actionText: String {
         let parts = reasons.map { reason -> String in
             if reason == .comment, let detail, !detail.isEmpty {
@@ -145,55 +146,6 @@ public struct MergeRequestSnapshot: Equatable {
     public var readyCount: Int { items.filter(\.isReadyToMerge).count }
 }
 
-public struct MergeRequestNotification: Equatable {
-    public let title: String
-    public let subtitle: String
-    public let body: String
-
-    public init(title: String, subtitle: String, body: String) {
-        self.title = title
-        self.subtitle = subtitle
-        self.body = body
-    }
-
-    public static func make(for items: [MergeRequestAttention]) -> [MergeRequestNotification] {
-        guard !items.isEmpty else { return [] }
-        if items.count <= 3 {
-            return items.map { item in
-                let status = item.isBlocking ? "needs attention" : item.primaryReason.shortLabel.lowercased()
-                let title = "Merge Request !\(item.iid) \(status)"
-                return MergeRequestNotification(
-                    title: Text.label(title),
-                    subtitle: Text.label(item.repo),
-                    body: Text.label(item.actionText)
-                )
-            }
-        }
-        let numbers = items.prefix(4).map { "!\($0.iid)" }.joined(separator: ", ")
-            + (items.count > 4 ? "…" : "")
-        let summary = items.prefix(3).map { "!\($0.iid) \($0.repo): \($0.primaryReason.shortLabel)" }
-            .joined(separator: " · ")
-        return [MergeRequestNotification(
-            title: Text.label(items.contains(where: \.isMerged)
-                ? "\(items.count) Merge Request updates" : "\(items.count) Merge Requests need attention"),
-            subtitle: Text.label(numbers),
-            body: Text.label(summary)
-        )]
-    }
-
-    /// Builds an injection-safe `/usr/bin/osascript` invocation passing all strings via argv.
-    public func osascriptArguments() -> [String] {
-        [
-            "/usr/bin/osascript",
-            "-e",
-            "on run argv\ndisplay notification (item 1 of argv) with title (item 2 of argv) subtitle (item 3 of argv)\nend run",
-            "--",
-            body,
-            title,
-            subtitle,
-        ]
-    }
-}
 
 public struct MergeRequestConfig: Equatable {
     public static let pollIntervalRange = 30...3600
@@ -211,15 +163,13 @@ public struct MergeRequestConfig: Equatable {
     public let command: [String]
     public let pollIntervalSeconds: Int
     public let timeoutSeconds: Int
-    public let notificationsEnabled: Bool
-    public let notifyOnReady: Bool
+    public let gitlabURL: String?
     public let hcBinPath: String?
 
     public init(machine: String?, command: [String],
                 pollIntervalSeconds: Int = MergeRequestConfig.defaultPollIntervalSeconds,
                 timeoutSeconds: Int = MergeRequestConfig.defaultTimeoutSeconds,
-                notificationsEnabled: Bool = true,
-                notifyOnReady: Bool = true,
+                gitlabURL: String? = nil,
                 hcBinPath: String? = nil) {
         self.machine = machine
         self.command = command
@@ -227,8 +177,7 @@ public struct MergeRequestConfig: Equatable {
                                        Self.pollIntervalRange.upperBound)
         self.timeoutSeconds = min(max(timeoutSeconds, Self.timeoutRange.lowerBound),
                                   Self.timeoutRange.upperBound)
-        self.notificationsEnabled = notificationsEnabled
-        self.notifyOnReady = notifyOnReady
+        self.gitlabURL = gitlabURL
         self.hcBinPath = hcBinPath
     }
 
@@ -240,8 +189,6 @@ public struct MergeRequestConfig: Equatable {
         let command: [String]?
         let pollIntervalSeconds: Int?
         let timeoutSeconds: Int?
-        let notificationsEnabled: Bool?
-        let notifyOnReady: Bool?
         let hcBinPath: String?
     }
 
@@ -317,8 +264,7 @@ public struct MergeRequestConfig: Equatable {
             command: resolvedCommand,
             pollIntervalSeconds: raw.pollIntervalSeconds ?? Self.defaultPollIntervalSeconds,
             timeoutSeconds: raw.timeoutSeconds ?? Self.defaultTimeoutSeconds,
-            notificationsEnabled: raw.notificationsEnabled ?? true,
-            notifyOnReady: raw.notifyOnReady ?? true,
+            gitlabURL: raw.gitlabUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
             hcBinPath: (hcPath?.isEmpty == false) ? hcPath : nil
         ))
     }
@@ -334,6 +280,21 @@ public struct MergeRequestConfig: Equatable {
         return ["/usr/bin/env"] + command
     }
 
+    /// Validate again at use time: merged rows can also come from the persisted state.
+    public func validatedURL(for item: MergeRequestAttention) -> String? {
+        guard let gitlabURL, let url = item.webURL, item.iid > 0,
+              let base = URLComponents(string: gitlabURL), base.scheme == "https",
+              let host = base.host, !host.isEmpty, base.user == nil, base.password == nil,
+              base.query == nil, base.fragment == nil else { return nil }
+        let prefix = gitlabURL.hasSuffix("/") ? gitlabURL : gitlabURL + "/"
+        guard url.hasPrefix(prefix), url.utf8.count <= 2048,
+              url.range(of: #"^https://[a-zA-Z0-9.-]+(:[0-9]+)?/[a-zA-Z0-9_./-]+\z"#, options: .regularExpression) != nil
+        else { return nil }
+        let path = url.dropFirst(prefix.count).components(separatedBy: "/")
+        guard path.count >= 5, path.suffix(3) == ["-", "merge_requests", String(item.iid)],
+              path.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { return nil }
+        return url
+    }
     /// Child environment for `hc exec`, pinning `HC_SOCKET` to the observed overlay socket override when set.
     public func resolvedEnvironment(base: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
         var env = base
@@ -458,7 +419,8 @@ public enum MergeRequestParser {
                 detail: detail,
                 updatedAt: updatedAt,
                 commentTokens: commentTokens,
-                pipelineToken: pipelineToken
+                pipelineToken: pipelineToken,
+                webURL: entry["web_url"] as? String
             ))
         }
         return sort(parsed)
@@ -485,36 +447,27 @@ public enum MergeRequestParser {
     }
 }
 
-/// Tracks MR attention items, signal-level dismissals, and notification deduplication.
+/// Tracks MR attention items and signal-level dismissals.
 public struct MergeRequestTracker {
     public struct PersistedState: Codable, Equatable {
         public var dismissed: [String: [String]]
-        public var notified: [String: [String]]
         var pendingMerges: [MergeRequestAttention]?
 
-        public init(dismissed: [String: [String]] = [:], notified: [String: [String]] = [:]) {
+        public init(dismissed: [String: [String]] = [:]) {
             self.dismissed = dismissed
-            self.notified = notified
         }
     }
 
     public private(set) var allItems: [MergeRequestAttention] = []
     public private(set) var dismissed: [String: Set<String>]
-    public private(set) var notified: [String: Set<String>]
-    private let notifyOnReady: Bool
 
-    public init(persisted: PersistedState = PersistedState(), notifyOnReady: Bool = true) {
+    public init(persisted: PersistedState = PersistedState()) {
         self.dismissed = persisted.dismissed.mapValues { Set($0) }
-        self.notified = persisted.notified.mapValues { Set($0) }
-        self.notifyOnReady = notifyOnReady
         self.allItems = persisted.pendingMerges ?? []
     }
 
     public var persistedState: PersistedState {
-        var state = PersistedState(
-            dismissed: dismissed.mapValues { $0.sorted() },
-            notified: notified.mapValues { $0.sorted() }
-        )
+        var state = PersistedState(dismissed: dismissed.mapValues { $0.sorted() })
         state.pendingMerges = visibleItems.filter(\.isMerged)
         return state
     }
@@ -530,12 +483,8 @@ public struct MergeRequestTracker {
         allItems.count - visibleItems.count
     }
 
-    /// Applies a fresh poll result and returns newly-notifiable items.
-    /// Suppresses re-notifications and preserves dismissals when active signals are a subset
-    /// of what was already notified/dismissed, while pruning resolved signals so returning
-    /// or edited issues fire again.
-    @discardableResult
-    public mutating func apply(_ items: [MergeRequestAttention]) -> [MergeRequestAttention] {
+    /// Prune resolved signals so they can restore the row if they return.
+    public mutating func apply(_ items: [MergeRequestAttention]) {
         // The checker reports transitions, not a history of merged MRs.
         let incoming = Set(items.map(\.id))
         let pending = visibleItems.filter { $0.isMerged && !incoming.contains($0.id) }
@@ -552,32 +501,6 @@ public struct MergeRequestTracker {
         }
         dismissed = nextDismissed
 
-        var nextNotified: [String: Set<String>] = [:]
-        for (id, notifiedSignals) in notified {
-            guard let currentSignals = activeByID[id], !currentSignals.isEmpty else { continue }
-            let remaining = notifiedSignals.intersection(currentSignals)
-            if !remaining.isEmpty {
-                nextNotified[id] = remaining
-            }
-        }
-        notified = nextNotified
-
-        var toNotify: [MergeRequestAttention] = []
-        for item in sorted {
-            let signals = item.attentionSignals
-            if let dismissedSignals = dismissed[item.id], signals.isSubset(of: dismissedSignals) {
-                continue
-            }
-            let alreadyNotified = notified[item.id] ?? []
-            if signals.isSubset(of: alreadyNotified) {
-                continue
-            }
-            notified[item.id] = signals
-            if !item.isReadyToMerge || notifyOnReady {
-                toNotify.append(item)
-            }
-        }
-        return toNotify
     }
 
     /// Dismisses an MR until a genuinely new signal appears on a future poll.
@@ -586,13 +509,10 @@ public struct MergeRequestTracker {
     public mutating func dismiss(id: String, fingerprint: String? = nil) -> Bool {
         guard let item = allItems.first(where: { $0.id == id }) else { return false }
         if let fingerprint, item.fingerprint != fingerprint { return false }
-        let signals = item.attentionSignals
-        dismissed[id] = signals
-        notified[id] = (notified[id] ?? []).union(signals)
+        dismissed[id] = item.attentionSignals
         return true
     }
 
-    /// Restores all dismissed MRs without re-triggering notifications for unchanged items.
     @discardableResult
     public mutating func clearDismissed() -> Bool {
         guard !dismissed.isEmpty else { return false }
