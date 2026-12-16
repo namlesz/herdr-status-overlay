@@ -94,6 +94,30 @@ After at least a minute away from Herdr, the dog greets you on return if the ove
 
 When no agents are working or blocked, the dog holds a blue ball while Herdr reports any unread result. Three rapid pets trigger a somersault with floating hearts. With Reduce Motion on, reactions use still poses. The overlay uses pointer events inside its own panel and whether Herdr is frontmost. It does not capture the screen or monitor global keystrokes.
 
+## Deployment
+
+Use `bin/deploy-overlay` to build, inspect, apply, and roll back the Mac overlay (`mac`) and optional Windows GitLab MR checker (`windows`).
+
+```sh
+# Inspect Git SHA/dirty state, artifact SHA-256 checksums, LaunchAgent state, and remote checker sync
+bin/deploy-overlay status
+
+# Build release and deploy selected components (default: mac, plus windows when enabled in gitlab-mr.json)
+bin/deploy-overlay apply --components mac,windows
+
+# Preview without building, writing, or restarting
+bin/deploy-overlay apply --dry-run
+
+# Restore the previous verified release (or a specific release ID)
+bin/deploy-overlay rollback
+bin/deploy-overlay rollback --to <release-id>
+```
+
+- **Version history & rollback:** Every `apply` records Git SHA, dirty status, and artifact SHA-256 checksums in `<state>/deployments/current.json` and saves verified snapshots (including pre-deploy backups) under `<state>/deployments/releases/<id>/`. `rollback` verifies snapshot checksums before touching the Mac binary or remote Windows script.
+- **Component targeting & flags:** Pass `--components mac`, `--components windows`, or `--components all`; use `--skip-build`, `--no-restart`, `--require-clean`, `--local-only` (for `status`), or `--json` for machine-readable output.
+- **LaunchAgent & Windows safety:** Mac restarts only touch a LaunchAgent plist belonging to this checkout (`dev.herdr.status-overlay`, never following symlinks). Windows deployments use `gitlab-mr.json` (or `--machine` / `--remote-path` / `--hc-bin`), upload via `hc file write`, and verify the remote SHA-256 after writing.
+- **Push reminder:** When `apply` runs with unpushed commits ahead of upstream, it prints a one-time reminder to consider `git push` after user confirmation without repeating it for the same commit.
+
 ## Local checks and art
 
 Run `sh scripts/check-overlay.sh` (requires Node.js for the Pi check). Use fake Herdr and launch fixtures only, as described in [AGENTS.md](AGENTS.md).
