@@ -1,0 +1,1416 @@
+#!/usr/bin/env python3
+"""Simple deployment helper for Herdr Status Overlay (apply, status, rollback)."""
+
+import argparse
+import base64
+import datetime
+import fcntl
+import hashlib
+import json
+import os
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+LABEL = "dev.herdr.status-overlay"
+VALID_COMPONENTS = ("mac", "windows")
+MACHINE_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+RELEASE_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+DEFAULT_REMOTE_TIMEOUT = 45
+
+
+class DeployError(Exception):
+    """Expected operational or validation error."""
+
+
+def repo_root() -> Path:
+    return Path(__file__).resolve().parent.parent
+
+
+def resolve_state_dir(env: Dict[str, str]) -> Path:
+    home = env.get("HOME")
+    if not home:
+        raise DeployError("HOME is required")
+    override = env.get("HERDR_OVERLAY_STATE_DIR", "")
+    if override:
+        return Path(override)
+    xdg = env.get("XDG_STATE_HOME", "")
+    if xdg:
+        return Path(xdg) / "herdr-status-overlay"
+    return Path(home) / "Library" / "Application Support" / "HerdrStatusOverlay"
+
+
+def resolve_mr_config_path(state_dir: Path, env: Dict[str, str]) -> Path:
+    override = env.get("HERDR_OVERLAY_MR_CONFIG_PATH", "")
+    if override:
+        return Path(override)
+    return state_dir / "gitlab-mr.json"
+
+
+def resolve_hc_bin(override: Optional[str], config_hc: Optional[str], env: Dict[str, str]) -> Optional[str]:
+    for candidate in (override, config_hc, env.get("HERDR_HC_BIN_PATH")):
+        if candidate and candidate.strip():
+            value = candidate.strip()
+            if "/" in value:
+                return value
+            return shutil.which(value, path=env.get("PATH", "")) or value
+    found = shutil.which("hc", path=env.get("PATH", ""))
+    if found:
+        return found
+    home = env.get("HOME", "")
+    if home:
+        fallback = Path(home) / ".local" / "bin" / "hc"
+        if os.access(fallback, os.X_OK):
+            return str(fallback)
+    return None
+
+
+def hc_env(env: Dict[str, str]) -> Dict[str, str]:
+    child = dict(env)
+    socket_override = env.get("HERDR_OVERLAY_SOCKET_PATH", "")
+    if socket_override:
+        child["HC_SOCKET"] = socket_override
+    return child
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path: Path) -> Tuple[str, int]:
+    digest = hashlib.sha256()
+    size = 0
+    with open(path, "rb") as handle:
+        while True:
+            chunk = handle.read(65536)
+            if not chunk:
+                break
+            digest.update(chunk)
+            size += len(chunk)
+    return digest.hexdigest(), size
+
+
+def sha256_directory(directory: Path) -> Tuple[str, int]:
+    digest = hashlib.sha256()
+    file_count = 0
+    entries: List[Path] = []
+    for root, dirs, files in os.walk(directory):
+        dirs.sort()
+        for name in sorted(files):
+            entries.append(Path(root) / name)
+    for entry in entries:
+        if entry.is_symlink():
+            raise DeployError(f"Refusing to hash symlink inside bundle: {entry}")
+        rel = entry.relative_to(directory).as_posix()
+        file_hash, _ = sha256_file(entry)
+        digest.update(f"{rel}\0{file_hash}\n".encode("utf-8"))
+        file_count += 1
+    return digest.hexdigest(), file_count
+
+
+def atomic_write_json(path: Path, payload: Dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    os.chmod(path.parent, 0o700)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    try:
+        os.chmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def read_json_file(path: Path) -> Dict[str, Any]:
+    if path.is_symlink():
+        raise DeployError(f"Refusing to read symlinked state file: {path}")
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        raise
+    except OSError as exc:
+        raise DeployError(f"Unable to open {path}: {exc}") from exc
+    with os.fdopen(fd, "r", encoding="utf-8") as handle:
+        try:
+            data = json.load(handle)
+        except json.JSONDecodeError as exc:
+            raise DeployError(f"Malformed JSON in {path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise DeployError(f"Expected JSON object in {path}")
+    return data
+
+
+def copy_file_atomic(src: Path, dst: Path, mode: int = 0o700) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{dst.name}.", dir=str(dst.parent))
+    try:
+        os.chmod(fd, mode)
+        with os.fdopen(fd, "wb") as out_handle, open(src, "rb") as in_handle:
+            shutil.copyfileobj(in_handle, out_handle)
+            out_handle.flush()
+            os.fsync(out_handle.fileno())
+        os.replace(tmp_name, dst)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def copy_directory_replace(src: Path, dst: Path) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp_dir = Path(tempfile.mkdtemp(prefix=f".{dst.name}.", dir=str(dst.parent)))
+    backup_dir: Optional[Path] = None
+    try:
+        shutil.rmtree(tmp_dir)
+        shutil.copytree(src, tmp_dir, symlinks=False)
+        if dst.exists() or dst.is_symlink():
+            backup_dir = dst.parent / f".{dst.name}.old.{os.getpid()}"
+            if backup_dir.exists():
+                shutil.rmtree(backup_dir)
+            os.replace(dst, backup_dir)
+        os.replace(tmp_dir, dst)
+        if backup_dir and backup_dir.exists():
+            shutil.rmtree(backup_dir)
+    except Exception:
+        if backup_dir and backup_dir.exists() and not dst.exists():
+            try:
+                os.replace(backup_dir, dst)
+            except OSError:
+                pass
+        if tmp_dir.exists():
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
+
+
+def run_cmd(
+    argv: List[str],
+    *,
+    cwd: Optional[Path] = None,
+    env: Optional[Dict[str, str]] = None,
+    input_bytes: Optional[bytes] = None,
+    timeout: Optional[int] = None,
+) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(
+            argv,
+            cwd=str(cwd) if cwd else None,
+            env=env,
+            input=input_bytes,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=timeout,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise DeployError(f"Required executable not found: {argv[0]}") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise DeployError(f"Command timed out after {timeout}s: {' '.join(argv[:4])}") from exc
+
+
+def collect_git_info(root: Path, env: Dict[str, str]) -> Dict[str, Any]:
+    head = run_cmd(["git", "rev-parse", "HEAD"], cwd=root, env=env)
+    if head.returncode != 0:
+        err = head.stderr.decode("utf-8", errors="replace").strip()
+        raise DeployError(f"Unable to read Git HEAD in {root}: {err or 'git rev-parse failed'}")
+    sha = head.stdout.decode("utf-8", errors="replace").strip()
+    branch_res = run_cmd(["git", "symbolic-ref", "--quiet", "--short", "HEAD"], cwd=root, env=env)
+    branch = branch_res.stdout.decode("utf-8", errors="replace").strip() if branch_res.returncode == 0 else "DETACHED"
+
+    status_res = run_cmd(["git", "status", "--porcelain=v1", "-uall"], cwd=root, env=env)
+    if status_res.returncode != 0:
+        err = status_res.stderr.decode("utf-8", errors="replace").strip()
+        raise DeployError(f"Unable to read Git status: {err or 'git status failed'}")
+    dirty_files = [
+        line for line in status_res.stdout.decode("utf-8", errors="replace").splitlines() if line.strip()
+    ]
+
+    upstream_res = run_cmd(
+        ["git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], cwd=root, env=env
+    )
+    upstream: Optional[str] = None
+    unpushed: Optional[int] = None
+    if upstream_res.returncode == 0:
+        upstream = upstream_res.stdout.decode("utf-8", errors="replace").strip() or None
+        if upstream:
+            ahead_res = run_cmd(["git", "rev-list", "--count", "@{u}..HEAD"], cwd=root, env=env)
+            if ahead_res.returncode == 0:
+                try:
+                    unpushed = int(ahead_res.stdout.decode("utf-8", errors="replace").strip())
+                except ValueError:
+                    unpushed = None
+
+    return {
+        "sha": sha,
+        "short_sha": sha[:7],
+        "branch": branch,
+        "dirty": bool(dirty_files),
+        "dirty_files": dirty_files,
+        "upstream": upstream,
+        "unpushed_commits": unpushed,
+    }
+
+
+def extract_script_from_command(command: List[str]) -> Tuple[Optional[str], Optional[str]]:
+    if not command:
+        return None, None
+    shell = command[0]
+    for index, token in enumerate(command[:-1]):
+        if token.lower() == "-file":
+            return command[index + 1], shell
+    for token in command[1:]:
+        if token.lower().endswith(".ps1"):
+            return token, shell
+    return None, shell
+
+
+def load_windows_config(
+    state_dir: Path,
+    env: Dict[str, str],
+    *,
+    machine_override: Optional[str] = None,
+    remote_path_override: Optional[str] = None,
+    hc_bin_override: Optional[str] = None,
+    timeout_override: Optional[int] = None,
+) -> Dict[str, Any]:
+    config_path = resolve_mr_config_path(state_dir, env)
+    raw: Dict[str, Any] = {}
+    config_exists = config_path.exists() or config_path.is_symlink()
+    config_error: Optional[str] = None
+    if config_exists:
+        try:
+            raw = read_json_file(config_path)
+        except DeployError as exc:
+            config_error = str(exc)
+
+    enabled = raw.get("enabled", True) is not False
+    machine = (machine_override or raw.get("machine") or "").strip() or None
+    remote_path = (remote_path_override or raw.get("scriptPath") or "").strip() or None
+    ps_shell = "powershell.exe"
+    if isinstance(raw.get("command"), list) and raw["command"]:
+        cmd_tokens = [str(item) for item in raw["command"]]
+        cmd_script, cmd_shell = extract_script_from_command(cmd_tokens)
+        if not remote_path and cmd_script:
+            remote_path = cmd_script.strip() or None
+        if cmd_shell and Path(cmd_shell).name.lower() in (
+            "pwsh",
+            "pwsh.exe",
+            "powershell",
+            "powershell.exe",
+        ):
+            ps_shell = cmd_shell
+
+    config_hc = raw.get("hcBinPath") if isinstance(raw.get("hcBinPath"), str) else None
+    hc_bin = resolve_hc_bin(hc_bin_override, config_hc, env)
+
+    raw_timeout = timeout_override if timeout_override is not None else raw.get("timeoutSeconds")
+    timeout = DEFAULT_REMOTE_TIMEOUT
+    if isinstance(raw_timeout, int):
+        timeout = min(max(raw_timeout, 5), 120)
+
+    return {
+        "config_path": str(config_path),
+        "config_exists": config_exists,
+        "config_error": config_error,
+        "enabled": enabled,
+        "machine": machine,
+        "remote_path": remote_path,
+        "ps_shell": ps_shell,
+        "hc_bin": hc_bin,
+        "timeout": timeout,
+    }
+
+
+def validate_windows_target(win_cfg: Dict[str, Any]) -> None:
+    if win_cfg["config_error"]:
+        raise DeployError(win_cfg["config_error"])
+    machine = win_cfg["machine"]
+    if not machine:
+        raise DeployError(
+            "Windows target machine is not configured (set 'machine' in gitlab-mr.json or pass --machine)"
+        )
+    if not MACHINE_RE.match(machine) or machine.startswith("-"):
+        raise DeployError(f"Invalid Herdr machine name: {machine}")
+    remote_path = win_cfg["remote_path"]
+    if not remote_path:
+        raise DeployError(
+            "Windows checker remote path is not configured (set 'scriptPath' in gitlab-mr.json or pass --remote-path)"
+        )
+    if any(ch in remote_path for ch in ("\r", "\n", "\0")):
+        raise DeployError("Windows checker remote path contains forbidden control characters")
+    hc_bin = win_cfg["hc_bin"]
+    if not hc_bin:
+        raise DeployError("Herdr CLI 'hc' not found (set --hc-bin, hcBinPath, HERDR_HC_BIN_PATH, or PATH)")
+    if "/" in hc_bin and not os.access(hc_bin, os.X_OK):
+        raise DeployError(f"Herdr CLI is not executable: {hc_bin}")
+
+
+def ps_quote(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def remote_windows_sha256(win_cfg: Dict[str, Any], env: Dict[str, str]) -> Tuple[bool, Optional[str]]:
+    script = (
+        f"$p = {ps_quote(win_cfg['remote_path'])}; "
+        "if (Test-Path -LiteralPath $p) { "
+        "'SHA256 ' + (Get-FileHash -Algorithm SHA256 -LiteralPath $p).Hash.ToLowerInvariant() "
+        "} else { 'MISSING' }"
+    )
+    argv = [
+        win_cfg["hc_bin"],
+        "exec",
+        "--on",
+        win_cfg["machine"],
+        "--timeout",
+        str(win_cfg["timeout"]),
+        "--",
+        win_cfg["ps_shell"],
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        script,
+    ]
+    res = run_cmd(argv, env=hc_env(env), timeout=win_cfg["timeout"] + 10)
+    if res.returncode != 0:
+        err = res.stderr.decode("utf-8", errors="replace").strip()
+        out = res.stdout.decode("utf-8", errors="replace").strip()
+        raise DeployError(
+            f"Remote Windows check failed on '{win_cfg['machine']}' (exit {res.returncode}): {err or out or 'no output'}"
+        )
+    lines = [line.strip() for line in res.stdout.decode("utf-8", errors="replace").splitlines() if line.strip()]
+    if not lines:
+        raise DeployError(f"Remote Windows check on '{win_cfg['machine']}' returned empty output")
+    last = lines[-1]
+    if last == "MISSING":
+        return False, None
+    if last.startswith("SHA256 "):
+        digest = last.split(" ", 1)[1].strip().lower()
+        if SHA256_RE.match(digest):
+            return True, digest
+    raise DeployError(f"Unexpected remote checksum response from '{win_cfg['machine']}': {last}")
+
+
+def remote_windows_read(win_cfg: Dict[str, Any], env: Dict[str, str]) -> Optional[bytes]:
+    script = (
+        f"$p = {ps_quote(win_cfg['remote_path'])}; "
+        "if (Test-Path -LiteralPath $p) { "
+        "'BASE64 ' + [Convert]::ToBase64String([IO.File]::ReadAllBytes($p)) "
+        "} else { 'MISSING' }"
+    )
+    argv = [
+        win_cfg["hc_bin"],
+        "exec",
+        "--on",
+        win_cfg["machine"],
+        "--timeout",
+        str(win_cfg["timeout"]),
+        "--",
+        win_cfg["ps_shell"],
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        script,
+    ]
+    res = run_cmd(argv, env=hc_env(env), timeout=win_cfg["timeout"] + 10)
+    if res.returncode != 0:
+        err = res.stderr.decode("utf-8", errors="replace").strip()
+        out = res.stdout.decode("utf-8", errors="replace").strip()
+        raise DeployError(
+            f"Remote Windows backup read failed on '{win_cfg['machine']}' (exit {res.returncode}): {err or out or 'no output'}"
+        )
+    lines = [line.strip() for line in res.stdout.decode("utf-8", errors="replace").splitlines() if line.strip()]
+    if not lines:
+        raise DeployError(f"Remote Windows backup read on '{win_cfg['machine']}' returned empty output")
+    last = lines[-1]
+    if last == "MISSING":
+        return None
+    if last.startswith("BASE64 "):
+        encoded = last.split(" ", 1)[1].strip()
+        try:
+            return base64.b64decode(encoded, validate=True)
+        except Exception as exc:
+            raise DeployError(f"Invalid base64 payload from remote backup read: {exc}") from exc
+    raise DeployError(f"Unexpected remote backup response from '{win_cfg['machine']}': {last}")
+
+
+def remote_windows_write(win_cfg: Dict[str, Any], content: bytes, env: Dict[str, str]) -> None:
+    argv = [
+        win_cfg["hc_bin"],
+        "file",
+        "write",
+        "--on",
+        win_cfg["machine"],
+        win_cfg["remote_path"],
+    ]
+    res = run_cmd(argv, env=hc_env(env), input_bytes=content, timeout=win_cfg["timeout"] + 10)
+    if res.returncode != 0:
+        err = res.stderr.decode("utf-8", errors="replace").strip()
+        out = res.stdout.decode("utf-8", errors="replace").strip()
+        raise DeployError(
+            f"Remote Windows write failed on '{win_cfg['machine']}' (exit {res.returncode}): {err or out or 'no output'}"
+        )
+
+
+def inspect_launch_agent(root: Path, env: Dict[str, str]) -> Dict[str, Any]:
+    home = env.get("HOME", "")
+    plist_path = Path(home) / "Library" / "LaunchAgents" / f"{LABEL}.plist"
+    helper_path = str(root / ".build" / "release" / "HerdrStatusOverlay")
+    uid = os.getuid()
+    domain_target = f"gui/{uid}/{LABEL}"
+
+    result: Dict[str, Any] = {
+        "plist_path": str(plist_path),
+        "state": "not_installed",
+        "loaded": False,
+        "pid": None,
+    }
+
+    if plist_path.is_symlink():
+        result["state"] = "symlink_refused"
+        return result
+    if not plist_path.exists():
+        return result
+
+    try:
+        fd = os.open(plist_path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        result["state"] = "unreadable_plist"
+        return result
+
+    try:
+        with os.fdopen(fd, "rb") as handle:
+            job = plistlib.load(handle)
+    except Exception:
+        result["state"] = "invalid_plist"
+        return result
+
+    prog_args = job.get("ProgramArguments") if isinstance(job, dict) else None
+    work_dir = job.get("WorkingDirectory") if isinstance(job, dict) else None
+    if (
+        not isinstance(job, dict)
+        or job.get("Label") != LABEL
+        or not isinstance(prog_args, list)
+        or len(prog_args) != 2
+        or not isinstance(prog_args[0], str)
+        or prog_args[1] != "--watch-core"
+        or not isinstance(work_dir, str)
+        or os.path.realpath(prog_args[0]) != os.path.realpath(helper_path)
+        or os.path.realpath(work_dir) != os.path.realpath(str(root))
+    ):
+        result["state"] = "unrelated_checkout"
+        return result
+
+    result["state"] = "installed_for_repo"
+    probe = run_cmd(["launchctl", "print", domain_target], env=env, timeout=15)
+    if probe.returncode == 0:
+        result["loaded"] = True
+        text = probe.stdout.decode("utf-8", errors="replace")
+        match = re.search(r"\bpid\s*=\s*(\d+)", text)
+        if match:
+            result["pid"] = int(match.group(1))
+    return result
+
+
+def inspect_instance_lock(state_dir: Path) -> bool:
+    lock_path = state_dir / "overlay.lock"
+    if lock_path.is_symlink() or not lock_path.exists():
+        return False
+    try:
+        fd = os.open(lock_path, os.O_RDWR | os.O_NOFOLLOW)
+    except OSError:
+        return False
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
+def restart_mac_launch_agent(root: Path, env: Dict[str, str], allow_restart: bool) -> Dict[str, Any]:
+    la = inspect_launch_agent(root, env)
+    if not allow_restart:
+        return {"action": "skipped_no_restart", "launch_agent": la}
+    if la["state"] == "not_installed":
+        return {"action": "skipped_not_installed", "launch_agent": la}
+    if la["state"] == "unrelated_checkout":
+        return {"action": "skipped_unrelated_checkout", "launch_agent": la}
+    if la["state"] != "installed_for_repo":
+        raise DeployError(f"Refusing to restart LaunchAgent in unsafe state '{la['state']}': {la['plist_path']}")
+
+    uid = os.getuid()
+    domain = f"gui/{uid}"
+    target = f"{domain}/{LABEL}"
+    if la["loaded"]:
+        res = run_cmd(["launchctl", "kickstart", "-k", target], env=env, timeout=20)
+        action = "kickstarted"
+    else:
+        res = run_cmd(["launchctl", "bootstrap", domain, la["plist_path"]], env=env, timeout=20)
+        action = "bootstrapped"
+    if res.returncode != 0:
+        err = res.stderr.decode("utf-8", errors="replace").strip()
+        out = res.stdout.decode("utf-8", errors="replace").strip()
+        raise DeployError(f"LaunchAgent {action} failed (exit {res.returncode}): {err or out or 'launchctl error'}")
+
+    after = inspect_launch_agent(root, env)
+    if not after["loaded"]:
+        raise DeployError("LaunchAgent is not loaded after restart verification (launchctl print failed)")
+    return {"action": action, "launch_agent": after}
+
+
+def parse_components(raw_values: Optional[List[str]], win_cfg: Dict[str, Any]) -> Tuple[List[str], bool]:
+    if not raw_values:
+        components = ["mac"]
+        if win_cfg["config_exists"] and not win_cfg["config_error"] and win_cfg["enabled"] and win_cfg["machine"]:
+            components.append("windows")
+        return components, False
+
+    selected: List[str] = []
+    for item in raw_values:
+        for part in item.split(","):
+            token = part.strip().lower()
+            if not token:
+                continue
+            if token == "all":
+                for comp in VALID_COMPONENTS:
+                    if comp not in selected:
+                        selected.append(comp)
+            elif token in VALID_COMPONENTS:
+                if token not in selected:
+                    selected.append(token)
+            else:
+                raise DeployError(f"Unknown component '{token}' (expected: mac, windows, all)")
+    if not selected:
+        raise DeployError("No valid components specified")
+    return selected, True
+
+
+def inspect_mac_artifacts(root: Path) -> Dict[str, Any]:
+    binary = root / ".build" / "release" / "HerdrStatusOverlay"
+    bundle = root / ".build" / "release" / "HerdrStatusOverlay_OverlayApp.bundle"
+    info: Dict[str, Any] = {
+        "binary_path": str(binary),
+        "binary_exists": binary.is_file() and not binary.is_symlink(),
+        "binary_executable": binary.is_file() and os.access(binary, os.X_OK),
+        "binary_sha256": None,
+        "binary_size": None,
+        "bundle_path": str(bundle),
+        "bundle_exists": bundle.is_dir() and not bundle.is_symlink(),
+        "bundle_sha256": None,
+        "bundle_file_count": None,
+    }
+    if info["binary_exists"]:
+        digest, size = sha256_file(binary)
+        info["binary_sha256"] = digest
+        info["binary_size"] = size
+    if info["bundle_exists"]:
+        digest, count = sha256_directory(bundle)
+        info["bundle_sha256"] = digest
+        info["bundle_file_count"] = count
+    return info
+
+
+def inspect_windows_source(root: Path) -> Dict[str, Any]:
+    source = root / "integrations" / "gitlab-mr-check.ps1"
+    exists = source.is_file() and not source.is_symlink()
+    digest = None
+    size = None
+    if exists:
+        digest, size = sha256_file(source)
+    return {
+        "source_path": str(source),
+        "exists": exists,
+        "sha256": digest,
+        "size": size,
+    }
+
+
+def load_current_deployment(deployments_dir: Path) -> Optional[Dict[str, Any]]:
+    current_path = deployments_dir / "current.json"
+    if not current_path.exists() and not current_path.is_symlink():
+        return None
+    return read_json_file(current_path)
+
+
+def list_release_ids(deployments_dir: Path) -> List[str]:
+    releases_dir = deployments_dir / "releases"
+    if not releases_dir.is_dir():
+        return []
+    ids = [
+        entry.name
+        for entry in releases_dir.iterdir()
+        if entry.is_dir() and not entry.name.startswith(".") and (entry / "manifest.json").is_file()
+    ]
+    ids.sort(reverse=True)
+    return ids
+
+
+def generate_release_id(deployments_dir: Path, short_sha: str) -> str:
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    base = f"{stamp}-{short_sha}"
+    releases_dir = deployments_dir / "releases"
+    candidate = base
+    suffix = 1
+    while (releases_dir / candidate).exists():
+        suffix += 1
+        candidate = f"{base}-{suffix}"
+    return candidate
+
+
+def acquire_deploy_lock(deployments_dir: Path) -> int:
+    deployments_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(deployments_dir, 0o700)
+    lock_path = deployments_dir / ".deploy.lock"
+    if lock_path.is_symlink():
+        raise DeployError(f"Refusing symlinked deploy lock: {lock_path}")
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError as exc:
+        os.close(fd)
+        raise DeployError("Another deploy-overlay operation is currently running; retry when finished") from exc
+    return fd
+
+
+def evaluate_push_suggestion(deployments_dir: Path, git_info: Dict[str, Any], persist: bool) -> Optional[str]:
+    unpushed = git_info.get("unpushed_commits")
+    if not isinstance(unpushed, int) or unpushed <= 0:
+        return None
+    hint_path = deployments_dir / "push-hint.json"
+    key = {"branch": git_info["branch"], "sha": git_info["sha"], "upstream": git_info["upstream"]}
+    if hint_path.exists() and not hint_path.is_symlink():
+        try:
+            prev = read_json_file(hint_path)
+            if prev == key:
+                return None
+        except DeployError:
+            pass
+    if persist:
+        atomic_write_json(hint_path, key)
+    noun = "commit" if unpushed == 1 else "commits"
+    return (
+        f"Branch '{git_info['branch']}' has {unpushed} unpushed {noun} ahead of '{git_info['upstream']}'. "
+        "Consider pushing after user confirmation (git push)."
+    )
+
+
+def verify_snapshot_integrity(snapshot_dir: Path, meta: Dict[str, Any], component: str) -> None:
+    if component == "mac":
+        mac_meta = meta.get("mac")
+        if not isinstance(mac_meta, dict) or not mac_meta.get("binary_sha256"):
+            raise DeployError("Rollback target does not contain a Mac binary artifact")
+        bin_path = snapshot_dir / "mac" / "HerdrStatusOverlay"
+        if not bin_path.is_file() or bin_path.is_symlink():
+            raise DeployError(f"Missing Mac binary in rollback snapshot: {bin_path}")
+        actual_sha, _ = sha256_file(bin_path)
+        if actual_sha != mac_meta["binary_sha256"]:
+            raise DeployError(
+                f"Checksum mismatch for Mac rollback binary (expected {mac_meta['binary_sha256']}, got {actual_sha})"
+            )
+        if mac_meta.get("bundle_sha256"):
+            bundle_path = snapshot_dir / "mac" / "HerdrStatusOverlay_OverlayApp.bundle"
+            if not bundle_path.is_dir() or bundle_path.is_symlink():
+                raise DeployError(f"Missing Mac resource bundle in rollback snapshot: {bundle_path}")
+            actual_bundle_sha, _ = sha256_directory(bundle_path)
+            if actual_bundle_sha != mac_meta["bundle_sha256"]:
+                raise DeployError(
+                    "Checksum mismatch for Mac rollback bundle "
+                    f"(expected {mac_meta['bundle_sha256']}, got {actual_bundle_sha})"
+                )
+    elif component == "windows":
+        win_meta = meta.get("windows")
+        if not isinstance(win_meta, dict) or not win_meta.get("sha256"):
+            raise DeployError("Rollback target does not contain a Windows checker artifact")
+        ps_path = snapshot_dir / "windows" / "gitlab-mr-check.ps1"
+        if not ps_path.is_file() or ps_path.is_symlink():
+            raise DeployError(f"Missing Windows checker in rollback snapshot: {ps_path}")
+        actual_sha, _ = sha256_file(ps_path)
+        if actual_sha != win_meta["sha256"]:
+            raise DeployError(
+                f"Checksum mismatch for Windows rollback script (expected {win_meta['sha256']}, got {actual_sha})"
+            )
+
+
+def cmd_status(args: argparse.Namespace, root: Path, state_dir: Path, env: Dict[str, str]) -> Tuple[int, Dict[str, Any]]:
+    git_info = collect_git_info(root, env)
+    win_cfg = load_windows_config(
+        state_dir,
+        env,
+        machine_override=args.machine,
+        remote_path_override=args.remote_path,
+        hc_bin_override=args.hc_bin,
+        timeout_override=args.timeout,
+    )
+    components, explicit = parse_components(args.components, win_cfg)
+    deployments_dir = state_dir / "deployments"
+    current = load_current_deployment(deployments_dir)
+    release_ids = list_release_ids(deployments_dir)
+    errors: List[str] = []
+
+    report: Dict[str, Any] = {
+        "command": "status",
+        "repo_root": str(root),
+        "state_dir": str(state_dir),
+        "git": git_info,
+        "components_checked": components,
+        "recorded_deployment": current,
+        "available_releases": release_ids,
+        "components": {},
+        "errors": errors,
+    }
+
+    recorded_artifacts = (current or {}).get("artifacts", {}) if isinstance(current, dict) else {}
+
+    if "mac" in components:
+        mac_art = inspect_mac_artifacts(root)
+        la = inspect_launch_agent(root, env)
+        lock_held = inspect_instance_lock(state_dir)
+        rec_mac = recorded_artifacts.get("mac") if isinstance(recorded_artifacts, dict) else None
+        matches_recorded: Optional[bool] = None
+        if isinstance(rec_mac, dict) and rec_mac.get("binary_sha256"):
+            bin_match = mac_art["binary_sha256"] == rec_mac.get("binary_sha256")
+            bundle_match = mac_art["bundle_sha256"] == rec_mac.get("bundle_sha256")
+            matches_recorded = bool(bin_match and bundle_match)
+        report["components"]["mac"] = {
+            "artifacts": mac_art,
+            "matches_recorded": matches_recorded,
+            "launch_agent": la,
+            "overlay_lock_held": lock_held,
+        }
+
+    if "windows" in components:
+        win_src = inspect_windows_source(root)
+        win_status: Dict[str, Any] = {
+            "source": win_src,
+            "config": {
+                "config_path": win_cfg["config_path"],
+                "config_exists": win_cfg["config_exists"],
+                "enabled": win_cfg["enabled"],
+                "machine": win_cfg["machine"],
+                "remote_path": win_cfg["remote_path"],
+                "ps_shell": win_cfg["ps_shell"],
+                "hc_bin": win_cfg["hc_bin"],
+            },
+            "remote": {
+                "checked": False,
+                "exists": None,
+                "sha256": None,
+                "matches_local": None,
+                "matches_recorded": None,
+                "error": None,
+            },
+        }
+        if not args.local_only:
+            try:
+                validate_windows_target(win_cfg)
+                exists, remote_sha = remote_windows_sha256(win_cfg, env)
+                rec_win = recorded_artifacts.get("windows") if isinstance(recorded_artifacts, dict) else None
+                matches_recorded = None
+                if isinstance(rec_win, dict) and rec_win.get("sha256"):
+                    matches_recorded = remote_sha == rec_win.get("sha256")
+                win_status["remote"] = {
+                    "checked": True,
+                    "exists": exists,
+                    "sha256": remote_sha,
+                    "matches_local": (remote_sha == win_src["sha256"]) if (exists and win_src["sha256"]) else False,
+                    "matches_recorded": matches_recorded,
+                    "error": None,
+                }
+            except DeployError as exc:
+                win_status["remote"]["error"] = str(exc)
+                if explicit or win_cfg["config_exists"]:
+                    errors.append(f"windows: {exc}")
+        report["components"]["windows"] = win_status
+
+    exit_code = 1 if errors else 0
+    return exit_code, report
+
+
+def cmd_apply(args: argparse.Namespace, root: Path, state_dir: Path, env: Dict[str, str]) -> Tuple[int, Dict[str, Any]]:
+    git_info = collect_git_info(root, env)
+    if args.require_clean and git_info["dirty"]:
+        raise DeployError(
+            f"Refusing to apply from dirty working tree ({len(git_info['dirty_files'])} modified/untracked paths)"
+        )
+
+    win_cfg = load_windows_config(
+        state_dir,
+        env,
+        machine_override=args.machine,
+        remote_path_override=args.remote_path,
+        hc_bin_override=args.hc_bin,
+        timeout_override=args.timeout,
+    )
+    components, _ = parse_components(args.components, win_cfg)
+
+    if "mac" in components and not (root / "Package.swift").is_file():
+        raise DeployError(f"Package.swift not found in {root}")
+    if "windows" in components:
+        win_src = inspect_windows_source(root)
+        if not win_src["exists"]:
+            raise DeployError(f"Windows checker source not found: {win_src['source_path']}")
+        validate_windows_target(win_cfg)
+
+    deployments_dir = state_dir / "deployments"
+    if args.dry_run:
+        push_hint = evaluate_push_suggestion(deployments_dir, git_info, persist=False)
+        plan: Dict[str, Any] = {
+            "command": "apply",
+            "dry_run": True,
+            "git": git_info,
+            "components": components,
+            "actions": [],
+            "push_suggestion": push_hint,
+        }
+        if "mac" in components:
+            plan["actions"].append(
+                {
+                    "component": "mac",
+                    "build": not args.skip_build,
+                    "restart": not args.no_restart,
+                    "launch_agent": inspect_launch_agent(root, env)["state"],
+                }
+            )
+        if "windows" in components:
+            plan["actions"].append(
+                {
+                    "component": "windows",
+                    "machine": win_cfg["machine"],
+                    "remote_path": win_cfg["remote_path"],
+                    "source_sha256": inspect_windows_source(root)["sha256"],
+                }
+            )
+        return 0, plan
+
+    lock_fd = acquire_deploy_lock(deployments_dir)
+    staging_dir: Optional[Path] = None
+    pre_mac_backup_dir: Optional[Path] = None
+    windows_written = False
+    previous_win_bytes: Optional[bytes] = None
+    try:
+        current = load_current_deployment(deployments_dir)
+        previous_id = current.get("id") if isinstance(current, dict) else None
+        release_id = generate_release_id(deployments_dir, git_info["short_sha"])
+        releases_dir = deployments_dir / "releases"
+        releases_dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(releases_dir, 0o700)
+        staging_dir = releases_dir / f".staging-{release_id}-{os.getpid()}"
+        staging_dir.mkdir(mode=0o700)
+
+        artifacts_meta: Dict[str, Any] = {}
+        previous_meta: Dict[str, Any] = {}
+        results_meta: Dict[str, Any] = {}
+
+        # Phase 1: Backup & prepare/build (no remote writes or restarts yet)
+        if "mac" in components:
+            before_mac = inspect_mac_artifacts(root)
+            if before_mac["binary_exists"]:
+                pre_mac_backup_dir = staging_dir / "previous" / "mac"
+                pre_mac_backup_dir.mkdir(parents=True, exist_ok=True)
+                copy_file_atomic(
+                    Path(before_mac["binary_path"]),
+                    pre_mac_backup_dir / "HerdrStatusOverlay",
+                    mode=0o700,
+                )
+                prev_mac_entry: Dict[str, Any] = {
+                    "binary_sha256": before_mac["binary_sha256"],
+                    "binary_size": before_mac["binary_size"],
+                    "bundle_sha256": None,
+                    "bundle_file_count": None,
+                }
+                if before_mac["bundle_exists"]:
+                    shutil.copytree(
+                        Path(before_mac["bundle_path"]),
+                        pre_mac_backup_dir / "HerdrStatusOverlay_OverlayApp.bundle",
+                        symlinks=False,
+                    )
+                    prev_mac_entry["bundle_sha256"] = before_mac["bundle_sha256"]
+                    prev_mac_entry["bundle_file_count"] = before_mac["bundle_file_count"]
+                previous_meta["mac"] = prev_mac_entry
+
+            if not args.skip_build:
+                build = run_cmd(["swift", "build", "-c", "release"], cwd=root, env=env)
+                if build.returncode != 0:
+                    err = build.stderr.decode("utf-8", errors="replace").strip()
+                    out = build.stdout.decode("utf-8", errors="replace").strip()
+                    raise DeployError(
+                        f"swift build -c release failed (exit {build.returncode}): {err or out or 'build error'}"
+                    )
+
+            after_mac = inspect_mac_artifacts(root)
+            if not after_mac["binary_exists"] or not after_mac["binary_executable"]:
+                raise DeployError(f"Release binary missing or not executable: {after_mac['binary_path']}")
+
+            mac_art_dir = staging_dir / "artifacts" / "mac"
+            mac_art_dir.mkdir(parents=True, exist_ok=True)
+            copy_file_atomic(
+                Path(after_mac["binary_path"]),
+                mac_art_dir / "HerdrStatusOverlay",
+                mode=0o700,
+            )
+            mac_entry: Dict[str, Any] = {
+                "binary_path": after_mac["binary_path"],
+                "binary_sha256": after_mac["binary_sha256"],
+                "binary_size": after_mac["binary_size"],
+                "bundle_path": after_mac["bundle_path"] if after_mac["bundle_exists"] else None,
+                "bundle_sha256": after_mac["bundle_sha256"],
+                "bundle_file_count": after_mac["bundle_file_count"],
+            }
+            if after_mac["bundle_exists"]:
+                shutil.copytree(
+                    Path(after_mac["bundle_path"]),
+                    mac_art_dir / "HerdrStatusOverlay_OverlayApp.bundle",
+                    symlinks=False,
+                )
+            artifacts_meta["mac"] = mac_entry
+
+        if "windows" in components:
+            previous_win_bytes = remote_windows_read(win_cfg, env)
+            if previous_win_bytes is not None:
+                prev_win_dir = staging_dir / "previous" / "windows"
+                prev_win_dir.mkdir(parents=True, exist_ok=True)
+                prev_win_file = prev_win_dir / "gitlab-mr-check.ps1"
+                with open(prev_win_file, "wb") as handle:
+                    handle.write(previous_win_bytes)
+                os.chmod(prev_win_file, 0o600)
+                previous_meta["windows"] = {
+                    "machine": win_cfg["machine"],
+                    "remote_path": win_cfg["remote_path"],
+                    "sha256": sha256_bytes(previous_win_bytes),
+                    "size": len(previous_win_bytes),
+                }
+
+        # Phase 2: Apply Windows checker and verify checksum
+        if "windows" in components:
+            win_source_path = root / "integrations" / "gitlab-mr-check.ps1"
+            win_bytes = win_source_path.read_bytes()
+            expected_sha = sha256_bytes(win_bytes)
+            win_art_dir = staging_dir / "artifacts" / "windows"
+            win_art_dir.mkdir(parents=True, exist_ok=True)
+            art_file = win_art_dir / "gitlab-mr-check.ps1"
+            with open(art_file, "wb") as handle:
+                handle.write(win_bytes)
+            os.chmod(art_file, 0o600)
+
+            windows_written = True
+            remote_windows_write(win_cfg, win_bytes, env)
+            exists, remote_sha = remote_windows_sha256(win_cfg, env)
+            if not exists or remote_sha != expected_sha:
+                raise DeployError(
+                    "Remote Windows checksum verification failed after write "
+                    f"(expected {expected_sha}, got {remote_sha or 'MISSING'})"
+                )
+            artifacts_meta["windows"] = {
+                "source_path": str(win_source_path),
+                "machine": win_cfg["machine"],
+                "remote_path": win_cfg["remote_path"],
+                "ps_shell": win_cfg["ps_shell"],
+                "sha256": expected_sha,
+                "size": len(win_bytes),
+            }
+            results_meta["windows"] = {"verified_sha256": remote_sha}
+
+        # Phase 3: Restart Mac LaunchAgent (if installed for this checkout)
+        if "mac" in components:
+            results_meta["mac"] = restart_mac_launch_agent(root, env, allow_restart=not args.no_restart)
+
+        # Phase 4: Commit release manifest & current pointer atomically
+        deployed_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        manifest: Dict[str, Any] = {
+            "id": release_id,
+            "action": "apply",
+            "deployed_at": deployed_at,
+            "repo_root": str(root),
+            "git": git_info,
+            "components": components,
+            "previous_deployment_id": previous_id,
+            "artifacts": artifacts_meta,
+            "previous": previous_meta,
+            "results": results_meta,
+        }
+        atomic_write_json(staging_dir / "manifest.json", manifest)
+        final_dir = releases_dir / release_id
+        os.replace(staging_dir, final_dir)
+        staging_dir = None
+
+        # Merge untouched component artifact records from previous current so status keeps full view.
+        merged_artifacts = dict(current.get("artifacts", {})) if isinstance(current, dict) else {}
+        merged_artifacts.update(artifacts_meta)
+        current_record = dict(manifest)
+        current_record["artifacts"] = merged_artifacts
+        atomic_write_json(deployments_dir / "current.json", current_record)
+
+        push_hint = evaluate_push_suggestion(deployments_dir, git_info, persist=True)
+        return 0, {
+            "command": "apply",
+            "dry_run": False,
+            "deployment": current_record,
+            "push_suggestion": push_hint,
+        }
+    except Exception:
+        # Best-effort restoration if a partial write happened before committing current.json.
+        if windows_written and previous_win_bytes is not None:
+            try:
+                remote_windows_write(win_cfg, previous_win_bytes, env)
+            except Exception as restore_exc:
+                print(f"Warning: failed to restore previous Windows checker: {restore_exc}", file=sys.stderr)
+        if pre_mac_backup_dir is not None and pre_mac_backup_dir.is_dir():
+            prev_bin = pre_mac_backup_dir / "HerdrStatusOverlay"
+            if prev_bin.is_file():
+                try:
+                    copy_file_atomic(prev_bin, root / ".build" / "release" / "HerdrStatusOverlay", mode=0o700)
+                    prev_bundle = pre_mac_backup_dir / "HerdrStatusOverlay_OverlayApp.bundle"
+                    if prev_bundle.is_dir():
+                        copy_directory_replace(
+                            prev_bundle, root / ".build" / "release" / "HerdrStatusOverlay_OverlayApp.bundle"
+                        )
+                except Exception as restore_exc:
+                    print(f"Warning: failed to restore previous Mac binary: {restore_exc}", file=sys.stderr)
+        if staging_dir is not None and staging_dir.exists():
+            shutil.rmtree(staging_dir, ignore_errors=True)
+        raise
+    finally:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        finally:
+            os.close(lock_fd)
+
+
+def cmd_rollback(args: argparse.Namespace, root: Path, state_dir: Path, env: Dict[str, str]) -> Tuple[int, Dict[str, Any]]:
+    deployments_dir = state_dir / "deployments"
+    releases_dir = deployments_dir / "releases"
+    current = load_current_deployment(deployments_dir)
+    if not current:
+        raise DeployError("No recorded deployment found; nothing to roll back")
+
+    target_id: Optional[str] = args.to
+    snapshot_dir: Path
+    source_meta: Dict[str, Any]
+    target_label: str
+
+    if target_id:
+        if not RELEASE_ID_RE.match(target_id) or target_id in (".", ".."):
+            raise DeployError(f"Invalid release ID: {target_id}")
+        target_dir = releases_dir / target_id
+        if not (target_dir / "manifest.json").is_file():
+            raise DeployError(f"Deployment release '{target_id}' not found")
+        target_manifest = read_json_file(target_dir / "manifest.json")
+        snapshot_dir = target_dir / "artifacts"
+        source_meta = target_manifest.get("artifacts", {})
+        target_label = target_id
+    else:
+        prev_id = current.get("previous_deployment_id")
+        if prev_id and RELEASE_ID_RE.match(str(prev_id)) and (releases_dir / str(prev_id) / "manifest.json").is_file():
+            target_dir = releases_dir / str(prev_id)
+            target_manifest = read_json_file(target_dir / "manifest.json")
+            snapshot_dir = target_dir / "artifacts"
+            source_meta = target_manifest.get("artifacts", {})
+            target_label = str(prev_id)
+        else:
+            cur_id = str(current.get("id", ""))
+            cur_dir = releases_dir / cur_id
+            if not cur_id or not (cur_dir / "manifest.json").is_file():
+                raise DeployError("Current deployment release directory is missing; specify --to <release-id>")
+            cur_manifest = read_json_file(cur_dir / "manifest.json")
+            prev_snapshot = cur_manifest.get("previous", {})
+            if not prev_snapshot:
+                raise DeployError("No previous deployment or pre-deploy backup is available for rollback")
+            snapshot_dir = cur_dir / "previous"
+            source_meta = prev_snapshot
+            target_label = f"pre-{cur_id}"
+
+    available_components = [comp for comp in VALID_COMPONENTS if comp in source_meta]
+    if args.components:
+        win_cfg_placeholder = {"config_exists": False, "config_error": None, "enabled": False, "machine": None}
+        requested, _ = parse_components(args.components, win_cfg_placeholder)
+        components = requested
+    else:
+        components = available_components
+    if not components:
+        raise DeployError(f"Rollback target '{target_label}' contains no restorable artifacts")
+
+    # Verify backup checksums before mutating anything.
+    for comp in components:
+        verify_snapshot_integrity(snapshot_dir, source_meta, comp)
+
+    win_cfg: Optional[Dict[str, Any]] = None
+    if "windows" in components:
+        win_meta = source_meta["windows"]
+        win_cfg = load_windows_config(
+            state_dir,
+            env,
+            machine_override=args.machine or win_meta.get("machine"),
+            remote_path_override=args.remote_path or win_meta.get("remote_path"),
+            hc_bin_override=args.hc_bin,
+            timeout_override=args.timeout,
+        )
+        validate_windows_target(win_cfg)
+
+    if args.dry_run:
+        return 0, {
+            "command": "rollback",
+            "dry_run": True,
+            "from_deployment": current.get("id"),
+            "to_target": target_label,
+            "components": components,
+            "verified_artifacts": {comp: source_meta[comp] for comp in components},
+        }
+
+    lock_fd = acquire_deploy_lock(deployments_dir)
+    try:
+        git_info = collect_git_info(root, env)
+        restored_artifacts: Dict[str, Any] = {}
+        results_meta: Dict[str, Any] = {}
+
+        if "windows" in components:
+            assert win_cfg is not None
+            ps_backup = snapshot_dir / "windows" / "gitlab-mr-check.ps1"
+            ps_bytes = ps_backup.read_bytes()
+            expected_sha = source_meta["windows"]["sha256"]
+            remote_windows_write(win_cfg, ps_bytes, env)
+            exists, remote_sha = remote_windows_sha256(win_cfg, env)
+            if not exists or remote_sha != expected_sha:
+                raise DeployError(
+                    "Remote Windows checksum verification failed after rollback write "
+                    f"(expected {expected_sha}, got {remote_sha or 'MISSING'})"
+                )
+            restored_artifacts["windows"] = {
+                "machine": win_cfg["machine"],
+                "remote_path": win_cfg["remote_path"],
+                "ps_shell": win_cfg["ps_shell"],
+                "sha256": expected_sha,
+                "size": len(ps_bytes),
+            }
+            results_meta["windows"] = {"verified_sha256": remote_sha}
+
+        if "mac" in components:
+            mac_bin_backup = snapshot_dir / "mac" / "HerdrStatusOverlay"
+            dst_bin = root / ".build" / "release" / "HerdrStatusOverlay"
+            copy_file_atomic(mac_bin_backup, dst_bin, mode=0o700)
+            mac_meta = source_meta["mac"]
+            dst_bundle = root / ".build" / "release" / "HerdrStatusOverlay_OverlayApp.bundle"
+            if mac_meta.get("bundle_sha256"):
+                copy_directory_replace(snapshot_dir / "mac" / "HerdrStatusOverlay_OverlayApp.bundle", dst_bundle)
+            elif dst_bundle.exists() and not dst_bundle.is_symlink():
+                shutil.rmtree(dst_bundle)
+            results_meta["mac"] = restart_mac_launch_agent(root, env, allow_restart=not args.no_restart)
+            restored_artifacts["mac"] = {
+                "binary_path": str(dst_bin),
+                "binary_sha256": mac_meta["binary_sha256"],
+                "binary_size": mac_meta.get("binary_size"),
+                "bundle_path": str(dst_bundle) if mac_meta.get("bundle_sha256") else None,
+                "bundle_sha256": mac_meta.get("bundle_sha256"),
+                "bundle_file_count": mac_meta.get("bundle_file_count"),
+            }
+
+        deployed_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        merged_artifacts = dict(current.get("artifacts", {})) if isinstance(current, dict) else {}
+        merged_artifacts.update(restored_artifacts)
+        record: Dict[str, Any] = {
+            "id": target_label,
+            "action": "rollback",
+            "deployed_at": deployed_at,
+            "rolled_back_from": current.get("id"),
+            "rolled_back_to": target_label,
+            "repo_root": str(root),
+            "git": git_info,
+            "components": components,
+            "previous_deployment_id": current.get("id"),
+            "artifacts": merged_artifacts,
+            "results": results_meta,
+        }
+        atomic_write_json(deployments_dir / "current.json", record)
+        return 0, {"command": "rollback", "dry_run": False, "deployment": record}
+    finally:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        finally:
+            os.close(lock_fd)
+
+
+def short_hash(value: Optional[str]) -> str:
+    return value[:12] if value else "-"
+
+
+def print_text_report(payload: Dict[str, Any]) -> None:
+    cmd = payload.get("command")
+    if cmd == "status":
+        git_info = payload["git"]
+        dirty_label = f"dirty ({len(git_info['dirty_files'])} paths)" if git_info["dirty"] else "clean"
+        unpushed = git_info.get("unpushed_commits")
+        ahead_label = f", ahead {unpushed}" if isinstance(unpushed, int) and unpushed > 0 else ""
+        print(f"Git: {git_info['branch']} @ {git_info['short_sha']} ({dirty_label}{ahead_label})")
+        rec = payload.get("recorded_deployment")
+        if rec:
+            rec_git = rec.get("git", {})
+            rec_dirty = "dirty" if rec_git.get("dirty") else "clean"
+            print(
+                f"Recorded: {rec.get('id')} ({rec.get('action')}, {rec.get('deployed_at')}, "
+                f"git {rec_git.get('short_sha', '-')} {rec_dirty})"
+            )
+        else:
+            print("Recorded: none")
+
+        comps = payload.get("components", {})
+        if "mac" in comps:
+            mac = comps["mac"]
+            art = mac["artifacts"]
+            sync = "in-sync" if mac["matches_recorded"] is True else ("drift" if mac["matches_recorded"] is False else "untracked")
+            la = mac["launch_agent"]
+            la_state = f"{la['state']} (loaded, pid {la['pid']})" if la["loaded"] else la["state"]
+            print(
+                f"Mac: binary={short_hash(art['binary_sha256'])} bundle={short_hash(art['bundle_sha256'])} "
+                f"status={sync} launch_agent={la_state} lock_held={mac['overlay_lock_held']}"
+            )
+        if "windows" in comps:
+            win = comps["windows"]
+            src = win["source"]
+            rem = win["remote"]
+            if rem["error"]:
+                print(f"Windows: local={short_hash(src['sha256'])} remote=ERROR ({rem['error']})")
+            elif rem["checked"]:
+                sync = "in-sync" if rem["matches_local"] else "drift"
+                print(
+                    f"Windows ({win['config']['machine']}): local={short_hash(src['sha256'])} "
+                    f"remote={short_hash(rem['sha256'])} status={sync}"
+                )
+            else:
+                print(f"Windows: local={short_hash(src['sha256'])} remote=not-checked")
+        if payload.get("available_releases"):
+            print(f"Releases saved: {len(payload['available_releases'])} (latest: {payload['available_releases'][0]})")
+        for err in payload.get("errors", []):
+            print(f"Error: {err}", file=sys.stderr)
+        return
+
+    if cmd == "apply":
+        if payload.get("dry_run"):
+            git_info = payload["git"]
+            print(
+                f"[dry-run] Would apply {', '.join(payload['components'])} from "
+                f"{git_info['branch']} @ {git_info['short_sha']} ({'dirty' if git_info['dirty'] else 'clean'})"
+            )
+        else:
+            dep = payload["deployment"]
+            git_info = dep["git"]
+            print(
+                f"Applied {dep['id']} ({', '.join(dep['components'])}) from "
+                f"{git_info['branch']} @ {git_info['short_sha']} ({'dirty' if git_info['dirty'] else 'clean'})"
+            )
+            if "mac" in dep["artifacts"] and "mac" in dep["components"]:
+                mac_art = dep["artifacts"]["mac"]
+                mac_res = dep["results"].get("mac", {})
+                print(
+                    f"  mac: binary={short_hash(mac_art['binary_sha256'])} "
+                    f"bundle={short_hash(mac_art.get('bundle_sha256'))} restart={mac_res.get('action', '-')}"
+                )
+            if "windows" in dep["artifacts"] and "windows" in dep["components"]:
+                win_art = dep["artifacts"]["windows"]
+                print(
+                    f"  windows ({win_art['machine']}): sha256={short_hash(win_art['sha256'])} "
+                    f"path={win_art['remote_path']}"
+                )
+        if payload.get("push_suggestion"):
+            print(f"Note: {payload['push_suggestion']}")
+        return
+
+    if cmd == "rollback":
+        if payload.get("dry_run"):
+            print(
+                f"[dry-run] Would roll back {', '.join(payload['components'])} "
+                f"from {payload['from_deployment']} to {payload['to_target']}"
+            )
+        else:
+            dep = payload["deployment"]
+            print(
+                f"Rolled back {', '.join(dep['components'])} from {dep['rolled_back_from']} "
+                f"to {dep['rolled_back_to']}"
+            )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument(
+        "--components",
+        action="append",
+        help="Components to target: mac, windows, all (comma-separated or repeated).",
+    )
+    common.add_argument("--machine", help="Override Herdr Windows machine name from gitlab-mr.json.")
+    common.add_argument("--remote-path", help="Override remote Windows checker path from gitlab-mr.json.")
+    common.add_argument("--hc-bin", help="Override hc executable path.")
+    common.add_argument("--timeout", type=int, help="Override remote hc exec timeout in seconds (5-120).")
+    common.add_argument("--json", action="store_true", help="Output structured JSON.")
+
+    parser = argparse.ArgumentParser(
+        prog="deploy-overlay",
+        description="Build, deploy, inspect, and roll back Herdr Status Overlay components.",
+    )
+    sub = parser.add_subparsers(dest="subcommand", required=True)
+
+    p_status = sub.add_parser("status", parents=[common], help="Inspect Git, artifacts, LaunchAgent, and remote checker state.")
+    p_status.add_argument("--local-only", action="store_true", help="Skip remote Windows hc exec check.")
+
+    p_apply = sub.add_parser("apply", parents=[common], help="Build and deploy selected components, saving version history.")
+    p_apply.add_argument("--skip-build", action="store_true", help="Use existing .build/release binary without running swift build.")
+    p_apply.add_argument("--no-restart", action="store_true", help="Do not restart the Mac LaunchAgent.")
+    p_apply.add_argument("--require-clean", action="store_true", help="Fail if the Git working tree has uncommitted changes.")
+    p_apply.add_argument("--dry-run", action="store_true", help="Validate and show planned actions without changing anything.")
+
+    p_rollback = sub.add_parser("rollback", parents=[common], help="Restore a previous verified deployment snapshot.")
+    p_rollback.add_argument("--to", help="Specific release ID to restore (defaults to previous deployment or pre-deploy backup).")
+    p_rollback.add_argument("--no-restart", action="store_true", help="Do not restart the Mac LaunchAgent after restoring.")
+    p_rollback.add_argument("--dry-run", action="store_true", help="Verify rollback target checksums without changing anything.")
+
+    return parser
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    os.umask(0o077)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    env = dict(os.environ)
+    root = repo_root()
+    try:
+        state_dir = resolve_state_dir(env)
+        if args.subcommand == "status":
+            code, payload = cmd_status(args, root, state_dir, env)
+        elif args.subcommand == "apply":
+            code, payload = cmd_apply(args, root, state_dir, env)
+        elif args.subcommand == "rollback":
+            code, payload = cmd_rollback(args, root, state_dir, env)
+        else:
+            raise DeployError(f"Unsupported command: {args.subcommand}")
+    except DeployError as exc:
+        if getattr(args, "json", False):
+            print(json.dumps({"error": str(exc)}, indent=2))
+        else:
+            print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(payload, indent=2, sort_keys=True))
+    else:
+        print_text_report(payload)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
