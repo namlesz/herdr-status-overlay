@@ -41,12 +41,14 @@ public struct MergeRequestAttention: Codable, Equatable, Hashable {
     public let detail: String?
     public let updatedAt: String
     public let commentTokens: [String]
+    public let commentAuthors: [String: String]?
     public let pipelineToken: String?
     public let webURL: String?
 
     public init(id: String, iid: Int, repo: String, reasons: [MergeRequestReason],
                 detail: String? = nil, updatedAt: String,
-                commentTokens: [String] = [], pipelineToken: String? = nil, webURL: String? = nil) {
+                commentTokens: [String] = [], commentAuthors: [String: String]? = nil,
+                pipelineToken: String? = nil, webURL: String? = nil) {
         self.webURL = webURL
         self.id = id
         self.iid = iid
@@ -55,6 +57,7 @@ public struct MergeRequestAttention: Codable, Equatable, Hashable {
         self.detail = detail
         self.updatedAt = updatedAt
         self.commentTokens = commentTokens
+        self.commentAuthors = commentAuthors
         self.pipelineToken = pipelineToken
     }
 
@@ -70,28 +73,134 @@ public struct MergeRequestAttention: Codable, Equatable, Hashable {
     public var attentionSignals: Set<String> {
         var signals = Set<String>()
         for reason in reasons {
+            for signal in self.signals(for: reason) {
+                signals.insert(signal)
+            }
+        }
+        return signals
+    }
+
+    /// Returns a copy containing only reasons/signals that have not been dismissed, or nil if all are dismissed.
+    public func filtering(excluding dismissedSignals: Set<String>) -> MergeRequestAttention? {
+        guard !dismissedSignals.isEmpty else { return self }
+
+        var visibleReasons: [MergeRequestReason] = []
+        var visibleCommentTokens: [String] = []
+        var visiblePipelineToken: String?
+
+        for reason in reasons {
             switch reason {
             case .changesRequested, .conflict, .readyToMerge, .merged:
-                signals.insert(reason.rawValue)
+                if !dismissedSignals.contains(reason.rawValue) {
+                    visibleReasons.append(reason)
+                }
             case .pipelineFailed:
-                if let pipelineToken, !pipelineToken.isEmpty {
-                    signals.insert("pipeline_failed:\(pipelineToken)")
-                } else {
-                    signals.insert("pipeline_failed")
+                let signal = Self.pipelineSignal(for: pipelineToken)
+                if !dismissedSignals.contains(signal) {
+                    visibleReasons.append(.pipelineFailed)
+                    visiblePipelineToken = pipelineToken
                 }
             case .comment:
                 let activeTokens = commentTokens.filter { !$0.isEmpty }
                 if !activeTokens.isEmpty {
-                    for token in activeTokens {
-                        signals.insert("comment:\(token)")
+                    let unseen = activeTokens.filter { !dismissedSignals.contains("comment:\($0)") }
+                    if !unseen.isEmpty {
+                        visibleReasons.append(.comment)
+                        visibleCommentTokens = unseen
                     }
                 } else {
-                    // Legacy fallback when a checker omits structured comment_tokens.
-                    signals.insert("comment:\(updatedAt)|\(detail ?? "")")
+                    let legacySignal = "comment:\(updatedAt)|\(detail ?? "")"
+                    if !dismissedSignals.contains(legacySignal) {
+                        visibleReasons.append(.comment)
+                    }
                 }
             }
         }
-        return signals
+
+        guard !visibleReasons.isEmpty else { return nil }
+
+        let visibleDetail: String?
+        let visibleCommentAuthors: [String: String]?
+        if visibleReasons.contains(.comment) {
+            if !visibleCommentTokens.isEmpty {
+                visibleDetail = resolvedCommentDetail(for: visibleCommentTokens)
+                if let commentAuthors {
+                    let tokenSet = Set(visibleCommentTokens)
+                    let subset = commentAuthors.filter { tokenSet.contains($0.key) }
+                    visibleCommentAuthors = subset.isEmpty ? nil : subset
+                } else {
+                    visibleCommentAuthors = nil
+                }
+            } else {
+                visibleDetail = detail
+                visibleCommentAuthors = nil
+            }
+        } else {
+            visibleDetail = nil
+            visibleCommentAuthors = nil
+        }
+
+        return MergeRequestAttention(
+            id: id,
+            iid: iid,
+            repo: repo,
+            reasons: visibleReasons,
+            detail: visibleDetail,
+            updatedAt: updatedAt,
+            commentTokens: visibleCommentTokens,
+            commentAuthors: visibleCommentAuthors,
+            pipelineToken: visiblePipelineToken,
+            webURL: webURL
+        )
+    }
+
+    private func signals(for reason: MergeRequestReason) -> [String] {
+        switch reason {
+        case .changesRequested, .conflict, .readyToMerge, .merged:
+            return [reason.rawValue]
+        case .pipelineFailed:
+            return [Self.pipelineSignal(for: pipelineToken)]
+        case .comment:
+            let activeTokens = commentTokens.filter { !$0.isEmpty }
+            if !activeTokens.isEmpty {
+                return activeTokens.map { "comment:\($0)" }
+            }
+            // Legacy fallback when a checker omits structured comment_tokens.
+            return ["comment:\(updatedAt)|\(detail ?? "")"]
+        }
+    }
+
+    private static func pipelineSignal(for pipelineToken: String?) -> String {
+        if let pipelineToken, !pipelineToken.isEmpty {
+            return "pipeline_failed:\(pipelineToken)"
+        }
+        return "pipeline_failed"
+    }
+
+    private func resolvedCommentDetail(for tokens: [String]) -> String? {
+        guard let commentAuthors, !commentAuthors.isEmpty else { return detail }
+        var bestAuthor: String?
+        var bestTimestamp = ""
+        var bestToken = ""
+        for token in tokens {
+            guard let author = commentAuthors[token], !author.isEmpty else { continue }
+            let timestamp = Self.commentTokenTimestamp(token)
+            if bestAuthor == nil || timestamp > bestTimestamp || (timestamp == bestTimestamp && token > bestToken) {
+                bestAuthor = author
+                bestTimestamp = timestamp
+                bestToken = token
+            }
+        }
+        return bestAuthor ?? detail
+    }
+
+    private static func commentTokenTimestamp(_ token: String) -> String {
+        guard let first = token.firstIndex(of: ":") else { return "" }
+        let afterFirst = token.index(after: first)
+        guard afterFirst < token.endIndex,
+              let second = token[afterFirst...].firstIndex(of: ":") else { return "" }
+        let afterSecond = token.index(after: second)
+        return afterSecond < token.endIndex ? String(token[afterSecond...]) : ""
     }
 
     /// Stable fingerprint of the current attention signals; unaffected by unrelated MR metadata edits.
@@ -400,6 +509,25 @@ public enum MergeRequestParser {
                 commentTokens = []
             }
 
+            let commentAuthors: [String: String]?
+            if let rawCommentAuthors = entry["comment_authors"], !(rawCommentAuthors is NSNull) {
+                guard let dict = rawCommentAuthors as? [String: String] else {
+                    throw MergeRequestParseError.malformed
+                }
+                let allowedTokens = Set(commentTokens)
+                var sanitized: [String: String] = [:]
+                for (rawKey, rawAuthor) in dict {
+                    let cleanKey = Text.label(rawKey)
+                    let cleanAuthor = Text.label(rawAuthor)
+                    if !cleanKey.isEmpty, !cleanAuthor.isEmpty, allowedTokens.contains(cleanKey) {
+                        sanitized[cleanKey] = cleanAuthor
+                    }
+                }
+                commentAuthors = sanitized.isEmpty ? nil : sanitized
+            } else {
+                commentAuthors = nil
+            }
+
             let pipelineToken: String?
             if let rawPipelineToken = entry["pipeline_token"], !(rawPipelineToken is NSNull) {
                 guard let str = rawPipelineToken as? String else {
@@ -419,6 +547,7 @@ public enum MergeRequestParser {
                 detail: detail,
                 updatedAt: updatedAt,
                 commentTokens: commentTokens,
+                commentAuthors: commentAuthors,
                 pipelineToken: pipelineToken,
                 webURL: entry["web_url"] as? String
             ))
@@ -473,17 +602,21 @@ public struct MergeRequestTracker {
     }
 
     public var visibleItems: [MergeRequestAttention] {
-        allItems.filter { item in
-            guard let dismissedSignals = dismissed[item.id] else { return true }
-            return !item.attentionSignals.isSubset(of: dismissedSignals)
+        let filtered = allItems.compactMap { item -> MergeRequestAttention? in
+            guard let dismissedSignals = dismissed[item.id], !dismissedSignals.isEmpty else {
+                return item
+            }
+            return item.filtering(excluding: dismissedSignals)
         }
+        return MergeRequestParser.sort(filtered)
     }
 
     public var dismissedCount: Int {
         allItems.count - visibleItems.count
     }
 
-    /// Prune resolved signals so they can restore the row if they return.
+    /// Prune resolved signals so they can restore the row if they return, while retaining
+    /// still-active dismissed signals even when new signals appear on the same MR.
     public mutating func apply(_ items: [MergeRequestAttention]) {
         // The checker reports transitions, not a history of merged MRs.
         let incoming = Set(items.map(\.id))
@@ -495,21 +628,26 @@ public struct MergeRequestTracker {
         var nextDismissed: [String: Set<String>] = [:]
         for (id, dismissedSignals) in dismissed {
             guard let currentSignals = activeByID[id], !currentSignals.isEmpty else { continue }
-            if currentSignals.isSubset(of: dismissedSignals) {
-                nextDismissed[id] = dismissedSignals.intersection(currentSignals)
+            let retained = dismissedSignals.intersection(currentSignals)
+            if !retained.isEmpty {
+                nextDismissed[id] = retained
             }
         }
         dismissed = nextDismissed
-
     }
 
     /// Dismisses an MR until a genuinely new signal appears on a future poll.
     /// When `fingerprint` is provided, rejects stale dismissals if the MR already advanced to a newer revision.
     @discardableResult
     public mutating func dismiss(id: String, fingerprint: String? = nil) -> Bool {
-        guard let item = allItems.first(where: { $0.id == id }) else { return false }
-        if let fingerprint, item.fingerprint != fingerprint { return false }
-        dismissed[id] = item.attentionSignals
+        guard let rawItem = allItems.first(where: { $0.id == id }) else { return false }
+        let dismissedSignals = dismissed[id] ?? []
+        guard let visibleItem = rawItem.filtering(excluding: dismissedSignals) else { return false }
+        if let fingerprint,
+           visibleItem.fingerprint != fingerprint && rawItem.fingerprint != fingerprint {
+            return false
+        }
+        dismissed[id] = rawItem.attentionSignals
         return true
     }
 

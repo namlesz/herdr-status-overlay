@@ -80,6 +80,11 @@ func checkMergeRequestMonitor() {
               "detail": "Jan\nKowalski",
               "updated_at": "2026-12-11T10:05:00Z",
               "comment_tokens": ["t:200:2026-12-11T10:05:00.000Z", "t:100:2026-12-11T10:00:00.000Z", "t:100:2026-12-11T10:00:00.000Z"],
+              "comment_authors": {
+                "t:200:2026-12-11T10:05:00.000Z": "Jan\nKowalski",
+                "t:100:2026-12-11T10:00:00.000Z": "Anna",
+                "t:999:2026-12-11T09:00:00.000Z": "IgnoredUnknownToken"
+              },
               "pipeline_token": "500:2026-12-11T10:04:00.000Z"
             }
           ]
@@ -93,6 +98,10 @@ func checkMergeRequestMonitor() {
         check(items[0].actionText == "comment (Jan Kowalski) · pipeline failed", "action text combines detail and reasons")
         check(items[0].commentTokens == ["t:100:2026-12-11T10:00:00.000Z", "t:200:2026-12-11T10:05:00.000Z"],
               "comment_tokens deduplicated and sorted")
+        check(items[0].commentAuthors == [
+            "t:100:2026-12-11T10:00:00.000Z": "Anna",
+            "t:200:2026-12-11T10:05:00.000Z": "Jan Kowalski"
+        ], "comment_authors sanitized and restricted to active comment_tokens")
         check(items[0].pipelineToken == "500:2026-12-11T10:04:00.000Z", "pipeline_token parsed cleanly")
         check(items[1].iid == 201 && items[1].isReadyToMerge && items[1].actionText == "ready to merge",
               "ready-to-merge MR parsed cleanly")
@@ -120,6 +129,8 @@ func checkMergeRequestMonitor() {
             #"{"version":1,"merge_requests":[{"iid":1.5,"repo":"r","reasons":["comment"]}]}"#,
             #"{"version":1,"merge_requests":[{"project_id":2.5,"iid":10,"repo":"r","reasons":["comment"]}]}"#,
             #"{"version":1,"merge_requests":[{"iid":10,"repo":"r","reasons":["comment"],"comment_tokens":"not-an-array"}]}"#,
+            #"{"version":1,"merge_requests":[{"iid":10,"repo":"r","reasons":["comment"],"comment_authors":"not-an-object"}]}"#,
+            #"{"version":1,"merge_requests":[{"iid":10,"repo":"r","reasons":["comment"],"comment_authors":{"t:1:x":123}}]}"#,
             #"{"version":1,"merge_requests":[{"iid":10,"repo":"r","reasons":["pipeline_failed"],"pipeline_token":123}]}"#
         ] {
             do {
@@ -248,8 +259,12 @@ func checkMergeRequestMonitor() {
         tracker.apply([editedOldComment])
         check(tracker.visibleItems.map(\.iid) == [500] && tracker.dismissedCount == 0,
               "editing an existing active comment auto-restores")
+        check(tracker.visibleItems.first?.reasons == [.comment]
+              && tracker.visibleItems.first?.actionText == "comment (Jan)",
+              "only the newly edited comment is shown while dismissed pipeline failure stays hidden")
 
-        check(tracker.dismiss(id: "12!500", fingerprint: editedOldComment.fingerprint), "dismisses after comment edit")
+        check(tracker.dismiss(id: "12!500", fingerprint: tracker.visibleItems.first?.fingerprint),
+              "dismissing using visible row fingerprint dismisses all active signals")
         let conflictReturned = MergeRequestAttention(
             id: "12!500", iid: 500, repo: "checkout",
             reasons: [.comment, .pipelineFailed, .conflict],
@@ -259,10 +274,14 @@ func checkMergeRequestMonitor() {
             pipelineToken: "900:2026-12-11T09:58:00.000Z"
         )
         tracker.apply([conflictReturned])
-        check(tracker.visibleItems.map(\.iid) == [500],
-              "returning conflict after resolution auto-restores")
+        check(tracker.visibleItems.map(\.iid) == [500]
+              && tracker.visibleItems.first?.reasons == [.conflict]
+              && tracker.visibleItems.first?.actionText == "conflict"
+              && tracker.visibleItems.first?.primaryReason == .conflict,
+              "returning conflict after resolution shows only conflict, not dismissed comment or pipeline")
 
-        check(tracker.dismiss(id: "12!500", fingerprint: conflictReturned.fingerprint), "dismisses after returning conflict")
+        check(tracker.dismiss(id: "12!500", fingerprint: tracker.visibleItems.first?.fingerprint),
+              "dismisses after returning conflict")
         let retriedPipelineFailed = MergeRequestAttention(
             id: "12!500", iid: 500, repo: "checkout",
             reasons: [.comment, .pipelineFailed, .conflict],
@@ -272,21 +291,31 @@ func checkMergeRequestMonitor() {
             pipelineToken: "900:2026-12-11T10:12:00.000Z"
         )
         tracker.apply([retriedPipelineFailed])
-        check(tracker.visibleItems.map(\.iid) == [500],
-              "new or retried pipeline failure auto-restores")
+        check(tracker.visibleItems.map(\.iid) == [500]
+              && tracker.visibleItems.first?.reasons == [.pipelineFailed]
+              && tracker.visibleItems.first?.actionText == "pipeline failed",
+              "new or retried pipeline failure shows only pipeline failed")
 
-        check(tracker.dismiss(id: "12!500", fingerprint: retriedPipelineFailed.fingerprint), "dismisses after pipeline failure")
+        check(tracker.dismiss(id: "12!500", fingerprint: retriedPipelineFailed.fingerprint),
+              "dismisses after pipeline failure")
         let reopenedThread = MergeRequestAttention(
             id: "12!500", iid: 500, repo: "checkout",
             reasons: [.comment, .pipelineFailed, .conflict],
-            detail: "Anna",
+            detail: "Jan",
             updatedAt: "2026-12-11T10:14:00Z",
             commentTokens: ["t:100:2026-12-11T10:08:00.000Z", "t:200:2026-12-11T10:00:00.000Z"],
+            commentAuthors: [
+                "t:100:2026-12-11T10:08:00.000Z": "Jan",
+                "t:200:2026-12-11T10:00:00.000Z": "Anna"
+            ],
             pipelineToken: "900:2026-12-11T10:12:00.000Z"
         )
         tracker.apply([reopenedThread])
-        check(tracker.visibleItems.map(\.iid) == [500],
-              "re-opening a previously resolved thread auto-restores")
+        check(tracker.visibleItems.map(\.iid) == [500]
+              && tracker.visibleItems.first?.reasons == [.comment]
+              && tracker.visibleItems.first?.commentTokens == ["t:200:2026-12-11T10:00:00.000Z"]
+              && tracker.visibleItems.first?.actionText == "comment (Anna)",
+              "re-opening an older resolved thread shows only that thread and resolves its own author")
 
         let onlyConflict = MergeRequestAttention(
             id: "12!500", iid: 500, repo: "checkout",
@@ -294,7 +323,8 @@ func checkMergeRequestMonitor() {
             updatedAt: "2026-12-11T10:16:00Z"
         )
         tracker.apply([onlyConflict])
-        check(tracker.visibleItems == [onlyConflict], "visible row reflects onlyConflict")
+        check(tracker.visibleItems.isEmpty && tracker.dismissedCount == 1,
+              "resolving the new thread keeps already-dismissed conflict hidden")
         let nowReady = MergeRequestAttention(
             id: "12!500", iid: 500, repo: "checkout",
             reasons: [.readyToMerge],
@@ -302,6 +332,76 @@ func checkMergeRequestMonitor() {
         )
         tracker.apply([nowReady])
         check(tracker.visibleItems == [nowReady], "visible row reflects nowReady")
+    }
+
+    // 3c. Partial dismissal workflow: comment dismissed -> conflict appears -> only conflict shown, persisted, sorted
+    do {
+        var tracker = MergeRequestTracker()
+        let initialComment = MergeRequestAttention(
+            id: "20!77", iid: 77, repo: "orders",
+            reasons: [.comment],
+            detail: "Kasia",
+            updatedAt: "2026-12-16T09:00:00Z",
+            commentTokens: ["t:501:2026-12-16T09:00:00.000Z"],
+            commentAuthors: ["t:501:2026-12-16T09:00:00.000Z": "Kasia"]
+        )
+        tracker.apply([initialComment])
+        check(tracker.dismiss(id: "20!77", fingerprint: initialComment.fingerprint), "dismisses initial comment")
+
+        let commentPlusConflict = MergeRequestAttention(
+            id: "20!77", iid: 77, repo: "orders",
+            reasons: [.comment, .conflict],
+            detail: "Kasia",
+            updatedAt: "2026-12-16T09:10:00Z",
+            commentTokens: ["t:501:2026-12-16T09:00:00.000Z"],
+            commentAuthors: ["t:501:2026-12-16T09:00:00.000Z": "Kasia"]
+        )
+        let otherPipelineMR = MergeRequestAttention(
+            id: "20!78", iid: 78, repo: "orders",
+            reasons: [.pipelineFailed],
+            updatedAt: "2026-12-16T09:10:00Z",
+            pipelineToken: "801:2026-12-16T09:10:00.000Z"
+        )
+        tracker.apply([commentPlusConflict, otherPipelineMR])
+        check(tracker.visibleItems.map(\.iid) == [78, 77],
+              "visible items re-sort by effective primary reason (pipeline failed ahead of conflict)")
+        let visible77 = tracker.visibleItems.last!
+        check(visible77.reasons == [.conflict] && visible77.detail == nil && visible77.actionText == "conflict",
+              "dismissed comment is omitted when conflict arrives")
+
+        // Persisting and reloading keeps partial dismissal intact.
+        let encoded = try! JSONEncoder().encode(tracker.persistedState)
+        var reloaded = MergeRequestTracker(persisted: try! JSONDecoder().decode(MergeRequestTracker.PersistedState.self, from: encoded))
+        reloaded.apply([commentPlusConflict])
+        check(reloaded.visibleItems.count == 1
+              && reloaded.visibleItems[0].reasons == [.conflict]
+              && reloaded.visibleItems[0].actionText == "conflict",
+              "partial dismissal survives persistence round-trip")
+
+        // Stale click with old conflict-only fingerprint is rejected if a new pipeline failure just arrived.
+        let staleFP = reloaded.visibleItems[0].fingerprint
+        let plusPipeline = MergeRequestAttention(
+            id: "20!77", iid: 77, repo: "orders",
+            reasons: [.comment, .pipelineFailed, .conflict],
+            detail: "Kasia",
+            updatedAt: "2026-12-16T09:12:00Z",
+            commentTokens: ["t:501:2026-12-16T09:00:00.000Z"],
+            commentAuthors: ["t:501:2026-12-16T09:00:00.000Z": "Kasia"],
+            pipelineToken: "802:2026-12-16T09:12:00.000Z"
+        )
+        reloaded.apply([plusPipeline])
+        check(reloaded.dismiss(id: "20!77", fingerprint: staleFP) == false,
+              "stale visible fingerprint does not swallow a newly arrived signal")
+        check(reloaded.visibleItems[0].reasons == [.pipelineFailed, .conflict]
+              && reloaded.visibleItems[0].actionText == "pipeline failed · conflict",
+              "shows both new signals while still hiding dismissed comment")
+
+        // Clicking with current visible fingerprint dismisses everything currently active.
+        check(reloaded.dismiss(id: "20!77", fingerprint: reloaded.visibleItems[0].fingerprint),
+              "dismissing with current visible fingerprint hides MR")
+        reloaded.apply([plusPipeline])
+        check(reloaded.visibleItems.isEmpty && reloaded.dismissedCount == 1,
+              "MR stays fully hidden on subsequent unchanged polls")
     }
 
     // A merge is a terminal event.
@@ -351,9 +451,11 @@ func checkMergeRequestMonitor() {
                                                updatedAt: "", webURL: bad)
             check(config.validatedURL(for: unsafe) == nil, "missing or unsafe link rejected")
         }
-        let oldState = Data(#"{"dismissed":{"1!88":["comment"]},"notified":{"1!88":["comment"]}}"#.utf8)
+        let oldState = Data(#"{"dismissed":{"1!88":["comment"]},"notified":{"1!88":["comment"]},"pendingMerges":[{"id":"2!99","iid":99,"repo":"ui","reasons":["merged"],"updatedAt":"t","commentTokens":[]}]}"#.utf8)
         let saved = try JSONDecoder().decode(MergeRequestTracker.PersistedState.self, from: oldState)
-        check(saved.dismissed["1!88"] == ["comment"], "keeps dismissals from previous releases")
+        check(saved.dismissed["1!88"] == ["comment"]
+              && MergeRequestTracker(persisted: saved).visibleItems.map(\.iid) == [99],
+              "keeps dismissals and pending merges from previous releases")
     } catch {
         check(false, "MR open: \(error)")
     }

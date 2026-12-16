@@ -219,6 +219,23 @@ function Get-ShortAuthor($note) {
     return $null
 }
 
+function Test-IsCurrentUser($note, $cacheObj) {
+    if ($null -eq $note -or $null -eq $note.author) { return $false }
+    if ($null -ne $cacheObj.user_id -and $null -ne $note.author.id) {
+        $meId = [string]$cacheObj.user_id
+        $authorId = [string]$note.author.id
+        if (-not [string]::IsNullOrWhiteSpace($meId) -and $authorId -eq $meId) {
+            return $true
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace([string]$cacheObj.username) -and -not [string]::IsNullOrWhiteSpace([string]$note.author.username)) {
+        if ([string]$note.author.username -ieq [string]$cacheObj.username) {
+            return $true
+        }
+    }
+    return $false
+}
+
 function Save-CacheFile($CacheObj, [string]$Path) {
     try {
         $cacheDir = Split-Path -Parent $Path
@@ -272,7 +289,7 @@ foreach ($mr in $openMRs) {
     $notesCount = if ($null -ne $mr.user_notes_count) { [int]$mr.user_notes_count } else { 0 }
     $updatedAt = Format-IsoTimestamp $mr.updated_at
     $sha = [string]$mr.sha
-    $cacheKey = "v3|$updatedAt|$notesCount|$detailStatus|$hasConflicts|$isDraft|$sha"
+    $cacheKey = "v4|$updatedAt|$notesCount|$detailStatus|$hasConflicts|$isDraft|$sha"
 
     $cached = $cache.entries[$key]
     $canReuseCache = $false
@@ -289,6 +306,15 @@ foreach ($mr in $openMRs) {
         $entryResult = $cached.result
         $nextEntries[$key] = $cached
     } else {
+        $prevSuppressed = New-Object 'System.Collections.Generic.HashSet[string]'
+        if ($cached -and $cached.suppressed_note_tokens) {
+            foreach ($st in (ConvertTo-FlatArray $cached.suppressed_note_tokens)) {
+                $s = [string]$st
+                if (-not [string]::IsNullOrWhiteSpace($s)) { [void]$prevSuppressed.Add($s) }
+            }
+        }
+        $nextSuppressed = New-Object 'System.Collections.Generic.HashSet[string]'
+
         $details = Invoke-GitLabGet "/projects/$($mr.project_id)/merge_requests/$($mr.iid)"
         $detailStatus = [string]$details.detailed_merge_status
         $hasConflicts = [bool]$details.has_conflicts
@@ -314,8 +340,21 @@ foreach ($mr in $openMRs) {
                 }
                 if ($notes.Count -eq 0) { continue }
 
-                $lastNote = $notes[$notes.Count - 1]
-                $lastIsMe = ($lastNote.author -and ($lastNote.author.id -eq $cache.user_id -or $lastNote.author.username -eq $cache.username))
+                $lastNote = $null
+                $lastNoteTs = [int64]::MinValue
+                $lastNoteId = [int64]::MinValue
+                foreach ($n in $notes) {
+                    $c = ConvertTo-DateOffset $n.created_at
+                    $cTs = if ($null -ne $c) { $c.ToUnixTimeMilliseconds() } else { [int64]0 }
+                    $nId = [int64]0
+                    if ($null -ne $n.id) { [void][int64]::TryParse([string]$n.id, [ref]$nId) }
+                    if ($null -eq $lastNote -or $cTs -gt $lastNoteTs -or ($cTs -eq $lastNoteTs -and $nId -ge $lastNoteId)) {
+                        $lastNote = $n
+                        $lastNoteTs = $cTs
+                        $lastNoteId = $nId
+                    }
+                }
+                $lastIsMe = Test-IsCurrentUser $lastNote $cache
 
                 $hasUnresolved = $false
                 foreach ($n in $notes) {
@@ -335,29 +374,29 @@ foreach ($mr in $openMRs) {
                         }
                     }
                     foreach ($n in $notes) {
-                        $noteIsMe = ($n.author -and ($n.author.id -eq $cache.user_id -or $n.author.username -eq $cache.username))
-                        if ($noteIsMe) { continue }
+                        if (Test-IsCurrentUser $n $cache) { continue }
                         $noteActivity = Get-NoteActivityTime $n
                         $noteStamp = Format-IsoTimestampPrecise $noteActivity
                         $noteId = if ($null -ne $n.id) { [string]$n.id } else { "" }
                         if (-not [string]::IsNullOrWhiteSpace($noteId) -or -not [string]::IsNullOrWhiteSpace($noteStamp)) {
                             $commentTokenItems.Add([pscustomobject]@{
-                                token = "t:${noteId}:${noteStamp}"
-                                ts    = if ($null -ne $noteActivity) { $noteActivity.ToUnixTimeMilliseconds() } else { [int64]0 }
+                                token  = "t:${noteId}:${noteStamp}"
+                                ts     = if ($null -ne $noteActivity) { $noteActivity.ToUnixTimeMilliseconds() } else { [int64]0 }
+                                author = Get-ShortAuthor $n
                             })
                         }
                     }
                 }
 
                 foreach ($n in $notes) {
-                    $isMe = ($n.author -and ($n.author.id -eq $cache.user_id -or $n.author.username -eq $cache.username))
+                    $isMe = Test-IsCurrentUser $n $cache
                     $createdTs = ConvertTo-DateOffset $n.created_at
                     $activityTs = Get-NoteActivityTime $n
                     if ($isMe) {
                         if ($null -ne $createdTs -and ($null -eq $latestOwnNoteTime -or $createdTs -gt $latestOwnNoteTime)) {
                             $latestOwnNoteTime = $createdTs
                         }
-                    } elseif (-not [bool]$n.resolvable) {
+                    } elseif ((-not [bool]$n.resolvable) -and (-not $lastIsMe)) {
                         if ($null -eq $activityTs) { continue }
                         $nonResolvableOtherNotes.Add([pscustomobject]@{
                             id         = if ($null -ne $n.id) { [string]$n.id } else { "" }
@@ -375,41 +414,64 @@ foreach ($mr in $openMRs) {
         }
 
         $hasNonThreadNewComment = $false
-        if ($detailStatus -ne "mergeable") {
-            foreach ($nr in $nonResolvableOtherNotes) {
-                if ($null -eq $latestOwnNoteTime -or $nr.activityTs -gt $latestOwnNoteTime) {
-                    $hasNonThreadNewComment = $true
-                    if (-not [string]::IsNullOrWhiteSpace($nr.id) -or -not [string]::IsNullOrWhiteSpace($nr.stamp)) {
-                        $commentTokenItems.Add([pscustomobject]@{
-                            token = "n:$($nr.id):$($nr.stamp)"
-                            ts    = $nr.activityTs.ToUnixTimeMilliseconds()
-                        })
+        foreach ($nr in $nonResolvableOtherNotes) {
+            if ($null -eq $latestOwnNoteTime -or $nr.activityTs -gt $latestOwnNoteTime) {
+                $nrToken = if (-not [string]::IsNullOrWhiteSpace($nr.id) -or -not [string]::IsNullOrWhiteSpace($nr.stamp)) {
+                    "n:$($nr.id):$($nr.stamp)"
+                } else {
+                    ""
+                }
+                if ($detailStatus -eq "mergeable") {
+                    if (-not [string]::IsNullOrWhiteSpace($nrToken)) {
+                        [void]$nextSuppressed.Add($nrToken)
                     }
-                    if ($null -eq $commentAuthor -or ($null -eq $latestCommentTime -or $nr.activityTs -gt $latestCommentTime)) {
-                        $latestCommentTime = $nr.activityTs
-                        if (-not [string]::IsNullOrWhiteSpace($nr.author)) {
-                            $commentAuthor = $nr.author
-                        }
+                    continue
+                }
+                if (-not [string]::IsNullOrWhiteSpace($nrToken) -and $prevSuppressed.Contains($nrToken)) {
+                    [void]$nextSuppressed.Add($nrToken)
+                    continue
+                }
+                $hasNonThreadNewComment = $true
+                if (-not [string]::IsNullOrWhiteSpace($nrToken)) {
+                    $commentTokenItems.Add([pscustomobject]@{
+                        token  = $nrToken
+                        ts     = $nr.activityTs.ToUnixTimeMilliseconds()
+                        author = $nr.author
+                    })
+                }
+                if ($null -eq $commentAuthor -or ($null -eq $latestCommentTime -or $nr.activityTs -gt $latestCommentTime)) {
+                    $latestCommentTime = $nr.activityTs
+                    if (-not [string]::IsNullOrWhiteSpace($nr.author)) {
+                        $commentAuthor = $nr.author
                     }
                 }
             }
         }
 
         $commentTokens = $null
+        $commentAuthors = $null
         if ($unresolvedFromOther -or $hasNonThreadNewComment) {
             $reasons.Add("comment")
             if ($commentTokenItems.Count -gt 0) {
                 $capped = $commentTokenItems | Sort-Object -Property ts -Descending | Select-Object -First 100
                 $tokenSet = New-Object 'System.Collections.Generic.HashSet[string]'
                 $finalTokens = New-Object 'System.Collections.Generic.List[string]'
+                $authorMap = [ordered]@{}
                 foreach ($item in $capped) {
-                    if ($tokenSet.Add([string]$item.token)) {
-                        $finalTokens.Add([string]$item.token)
+                    $tok = [string]$item.token
+                    if ($tokenSet.Add($tok)) {
+                        $finalTokens.Add($tok)
+                        if (-not [string]::IsNullOrWhiteSpace([string]$item.author)) {
+                            $authorMap[$tok] = [string]$item.author
+                        }
                     }
                 }
                 $finalTokens.Sort()
                 if ($finalTokens.Count -gt 0) {
                     $commentTokens = [string[]]$finalTokens.ToArray()
+                }
+                if ($authorMap.Count -gt 0) {
+                    $commentAuthors = $authorMap
                 }
             }
         }
@@ -450,23 +512,29 @@ foreach ($mr in $openMRs) {
 
         if ($reasons.Count -gt 0) {
             $entryResult = [ordered]@{
-                project_id     = [int]$mr.project_id
-                iid            = [int]$mr.iid
-                repo           = Get-RepoName $details
-                web_url        = [string]$details.web_url
-                reasons        = [string[]]$reasons.ToArray()
-                detail         = $commentAuthor
-                updated_at     = $updatedAt
-                comment_tokens = $commentTokens
-                pipeline_token = $pipelineToken
+                project_id      = [int]$mr.project_id
+                iid             = [int]$mr.iid
+                repo            = Get-RepoName $details
+                web_url         = [string]$details.web_url
+                reasons         = [string[]]$reasons.ToArray()
+                detail          = $commentAuthor
+                updated_at      = $updatedAt
+                comment_tokens  = $commentTokens
+                comment_authors = $commentAuthors
+                pipeline_token  = $pipelineToken
             }
         }
 
+        $suppressedArr = New-Object 'System.Collections.Generic.List[string]'
+        foreach ($st in $nextSuppressed) { $suppressedArr.Add($st) }
+        $suppressedArr.Sort()
+
         $entryObj = @{
-            cache_key       = $cacheKey
-            checked_at      = $nowMs
-            pipeline_status = $pipelineStatus
-            result          = $entryResult
+            cache_key              = $cacheKey
+            checked_at             = $nowMs
+            pipeline_status        = $pipelineStatus
+            suppressed_note_tokens = if ($suppressedArr.Count -gt 0) { [string[]]$suppressedArr.ToArray() } else { $null }
+            result                 = $entryResult
         }
         $nextEntries[$key] = $entryObj
         $cache.entries[$key] = $entryObj
